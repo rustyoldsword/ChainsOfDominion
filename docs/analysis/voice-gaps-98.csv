@@ -1,0 +1,99 @@
+info,quest,topic,text,pack voices this topic,say once,random
+02F2E2,DOM01,DOM01DialogueInfoFamilyRecruitOffer,What are you insinuating? I am not this type of person.,0,False,False
+02F2E3,DOM01,DOM01DialogueInfoFamilyRecruitOffer,I am intrigued. What's your offer?,0,False,False
+04D8E8,DOM01,DOM01DialogueInfoFamilyCancel,"Ok, I am all ears.",0,False,False
+0529F0,DOM01,DOM01DialogueInfoFamilyAbductYes,"As you wish, Master.",0,False,False
+0529F1,DOM01,DOM01DialogueInfoFamilyAbductYes,"As you wish, Mistress.",0,False,False
+0529EF,DOM01,DOM01DialogueInfoFamilyAbductNo,"Let's be reasonable, please.",0,False,False
+057AF8,DOM01,DOM01DialogueThusDataGoAndGuard,"I'll see you there, then.",0,False,False
+057AF9,DOM01,DOM01DialogueThusDataGoAndPunish,"I'll see you there, then.",0,False,False
+057AFA,DOM01,DOM01DialogueThusDataGoAndSex,"I'll see you there, then.",0,False,False
+085406,DOM01,DOM01SlaveCuffs,Oh!,0,False,False
+F8306A,DOM01,DOM01DialogueSlavePraiseBranchTopic,"Sure, what is it about?",0,False,False
+F97476,DOM01,DOM01DialogueSlavePraiseBranchTopic, I am always here for you.,0,False,False
+FED599,DOM01,DOM01DialogueSlavePraiseBranchTopic," I will always be here for you, Master.",0,False,False
+FED59A,DOM01,DOM01DialogueSlavePraiseBranchTopic," I will always be here for you, Mistress.",0,False,False
+0DB55C,DOM03Quest,DOM03QuestKimliGoodbye,"Is that all? Really? Untie me now, you stupid creep!",76,False,False
+0DB55E,DOM03Quest,DOM03QuestKimliHelp,Is someone there? Help! Up here!,76,False,False
+F78E67,DOM01,DOM01SlaveOrderTopic,"Say the word, and I'm yours.",0,False,False
+FF26B8,DOM01,DOM01SlaveOrderTopic,"Say the word Master, I'm yours.",0,False,False
+FF26B9,DOM01,DOM01SlaveOrderTopic,"Say the word Mistress, I'm yours.",0,False,False
+057AF4,DOM01,DOM01DialogueThugDataGoTopic,"Sure, I'll go.",0,False,False
+F78E61,DOM01,DOM01DialogueSlaveComfortBranchTopic,Careful... I might never want to let you go.,0,False,False
+FED5A7,DOM01,DOM01DialogueSlaveComfortBranchTopic,"Careful, Master, or I might never want to let you go.",0,False,False
+FED5A8,DOM01,DOM01DialogueSlaveComfortBranchTopic,"Careful, Mistress, or I might never want to let you go.",0,False,False
+F92374,DOM01,DOM01DialogueSlaveComfortBranchTopic,Just one? Don't go spoiling me now.,0,False,False
+FED5A9,DOM01,DOM01DialogueSlaveComfortBranchTopic,"You're spoiling me, Master.",0,False,False
+FED5AA,DOM01,DOM01DialogueSlaveComfortBranchTopic,"You're spoiling me, Mistress.",0,False,False
+F92375,DOM01,DOM01DialogueSlaveComfortBranchTopic,"Dangerous offer... I don't usually do hugs, but you might be changing that.",0,False,False
+FED5AB,DOM01,DOM01DialogueSlaveComfortBranchTopic,"I love your hugs, Master.",0,False,False
+FED5AC,DOM01,DOM01DialogueSlaveComfortBranchTopic,"I love your hugs, Mistress.",0,False,False
+F92373,DOM01,DOM01DialogueSlaveComfortBranchTopic,I am glad you're here.,0,False,False
+F7DF68,DOM01,DOM01DialogueSlaveComfortBranchTopic,"I'm not usually a hug person, but for you, I'll make an exception.",0,False,False
+F7DF69,DOM01,DOM01DialogueSlaveComfortBranchTopic,"Thanks, but I'm not really a hugger.",0,False,False
+E07335,DOM03Quest,DOM03QuestKimliTopic,"Actually, I'd rather just do my own thing than be in your way!",76,False,False
+DFD133,DOM03Quest,DOM03QuestKimliReleaseTopic,"Yes, thank you. If only we could stop at the next inn, I start to be very hungry. ",76,False,False
+DF2F30,DOM03Quest,DOM03QuestKimliReleaseTopic,"But, I thought I saw a pretty flower, maybe my aunt would like a bouquet.",76,False,False
+DF2F31,DOM03Quest,DOM03QuestKimliReleaseTopic,Do you know how to make a fire? So we could rest for a while.,76,False,False
+DF2F32,DOM03Quest,DOM03QuestKimliReleaseTopic,I can't believe you're so whiny...,76,False,False
+E07336,DOM03Quest,DOM03QuestKimliReleaseTopic,"Oh, make up your mind already. You're worse than my aunt.",76,False,False
+0DB55B,DOM03Quest,DOM03QuestAgnisHelloTopic,Finally! I thought you might be deaf or something.,76,False,False
+FD9186,DOM01,DOM01DialogueSlaveRespectTopic,"Yes, Master!",0,False,False
+FDE28D,DOM01,DOM01DialogueSlaveRespectTopic,"As you wish, though I kind of liked it.",0,False,False
+FDE28F,DOM01,DOM01DialogueSlaveRespectTopic,"You know, I respect you all the same.",0,False,False
+FD9188,DOM01,DOM01DialogueSlaveRespectTopic,"Sure, if that's your thing, Master.",0,False,False
+FD918A,DOM01,DOM01DialogueSlaveRespectTopic,"As you wish, Master",0,False,False
+140A0D,DOM01,DOM01DialogueSlaveRespectTopic,I don't think so.,0,False,False
+FD9187,DOM01,DOM01DialogueSlaveRespectTopic,"Yes, Mistress!",0,False,False
+FE3391,DOM01,DOM01DialogueSlaveRespectTopic,"As you wish, though I kind of liked it.",0,False,False
+FE3392,DOM01,DOM01DialogueSlaveRespectTopic,"You know, I respect you all the same.",0,False,False
+FD9189,DOM01,DOM01DialogueSlaveRespectTopic,"Sure, if that's your thing, Mistress.",0,False,False
+140A0E,DOM01,DOM01DialogueSlaveRespectTopic,"As you wish, Mistress",0,False,False
+FE3393,DOM01,DOM01DialogueSlaveRespectTopic,I don't think so.,0,False,False
+F78E63,DOM01,DOM01SlaveEntertainTopic,With pleasure my dear.,0,False,False
+FF26B4,DOM01,DOM01SlaveEntertainTopic,"With pleasure, Master.",0,False,False
+FF26B5,DOM01,DOM01SlaveEntertainTopic,"With pleasure, Mistress.",0,False,False
+F78E64,DOM01,DOM01SlaveRestrainTopic,I always like it when you're in control.,0,False,False
+FF26BA,DOM01,DOM01SlaveRestrainTopic,"I love it when you're in control, Master.",0,False,False
+FF26BB,DOM01,DOM01SlaveRestrainTopic,"I love it when you're in control, Mistress.",0,False,False
+F78E62,DOM01,DOM01DialogueSlaveSexTopic,Then take me... I'm yours.,0,False,False
+FED597,DOM01,DOM01DialogueSlaveSexTopic,"Then take me, Master. I'm yours.",0,False,False
+FED598,DOM01,DOM01DialogueSlaveSexTopic,"Then take me, Mistress. I'm yours.",0,False,False
+F78E5F,DOM01,DOM01DialogueSlaveUndressTopic,Yes my dear.,0,False,False
+FED59F,DOM01,DOM01DialogueSlaveUndressTopic,"Yes, Master.",0,False,False
+FED5A0,DOM01,DOM01DialogueSlaveUndressTopic,"Yes, Mistress.",0,False,False
+F78E60,DOM01,DOM01DialogueSlaveUndressTopic,Of course my dear.,0,False,False
+FED5A1,DOM01,DOM01DialogueSlaveUndressTopic,"Of course, Master.",0,False,False
+FED5A2,DOM01,DOM01DialogueSlaveUndressTopic,"Of course, Mistress.",0,False,False
+F9C578,DOM01,DOM01SlaveShowerTopic,Are you saying I need a shower or that you want to watch?,0,False,False
+F9C579,DOM01,DOM01SlaveShowerTopic,Rude... but not wrong.,0,False,False
+FED5A5,DOM01,DOM01DialogueFollowMeTopic,"A surprise? You're being way too nice to me, Master!",0,False,False
+FED5A6,DOM01,DOM01DialogueFollowMeTopic,"A surprise? You're being way too nice to me, Mistress!",0,False,False
+04D8EA,DOM01,DOM01DialogueInfoFamilyTopic,Then prepare to fight for your life!,0,False,False
+04D8EB,DOM01,DOM01DialogueInfoFamilyTopic,"This person is dear to me, I beg you to reconsider.",0,False,False
+DA701F,DOM01,DOM01DialogueInfoFamilyPay,"Ah, sorry, I must have been mistaken.",0,False,False
+DA701D,DOM01,DOM01DialogueInfoFamilyFree,"Yes, I believe that would be better.",0,False,False
+0529EE,DOM01,DOM01DialogueInfoFamilyAbduct,No! You can't do that!,0,False,False
+0529F2,DOM01,DOM01DialogueInfoFamilyAbduct,I am your follower! You can't do that to me.,0,False,False
+FF26B2,DOM01,DOM01DialogueWaitForMeTopic,"Yes, Master. Be swift, I miss you already!",0,False,False
+FF26B3,DOM01,DOM01DialogueWaitForMeTopic,"Yes, Mistress. Be swift, I miss you already!",0,False,False
+FED59B,DOM01,DOM01DialogueSurpriseForYouTopic,"What's going on, Master?",0,False,False
+FED59C,DOM01,DOM01DialogueSurpriseForYouTopic,"What's going on, Mistress?",0,False,False
+FED59D,DOM01,DOM01DialogueSurpriseForYouTopic,"But I am already yours, Master.",0,False,False
+FED59E,DOM01,DOM01DialogueSurpriseForYouTopic,"But I am already yours, Mistress.",0,False,False
+FED5A3,DOM01,DOM01DialogueBackToScheduleTopic,"Of course, Master. I hope you'll come and visit me again very soon.",0,False,False
+FED5A4,DOM01,DOM01DialogueBackToScheduleTopic,"Of course, Mistress. I hope you'll come and visit me again very soon.",0,False,False
+F97477,DOM01,DOM01DialogueSlaveOrderTopic,"I always do, my love.",0,False,False
+01AEDE,DOM01,DOM01DialogueSlaveOrderTopic,I am listening.,0,False,False
+FED595,DOM01,DOM01DialogueSlaveOrderTopic,"I always do, Master.",0,False,False
+FED596,DOM01,DOM01DialogueSlaveOrderTopic,"I always do, Mistress.",0,False,False
+F78E66,DOM01,DOM01DialogueSlaveBag,I probably trust you more than I should.,0,False,False
+FF77C0,DOM01,DOM01DialogueSlaveBag,"Yes Master! I will be quiet, I promise.",0,False,False
+FF77C1,DOM01,DOM01DialogueSlaveBag,"Yes Mistress! I will be quiet, I promise.",0,False,False
+FED5AD,DOM01,DOM01SlaveTaskTopic,"Anything for you, my dear.",0,False,False
+FED5AE,DOM01,DOM01SlaveTaskTopic,"Anything for you, Master.",0,False,False
+FED5AF,DOM01,DOM01SlaveTaskTopic,"Anything for you, Mistress.",0,False,False
+FF77BE,DOM01,DOM01SlaveJoin,"Yes Master, I am glad to be fully yours.",0,False,False
+0019C9,DOM01,DOM01SlaveJoin,"I would love to, Master, but you need to release me of my duties first.",0,False,False
+0019D1,DOM01,DOM01SlaveJoin,"I would love to, Mistress, but you need to release me of my duties first.",0,False,False
+FF77BF,DOM01,DOM01SlaveJoin,"Yes Mistress, I am glad to be fully yours.",0,False,False

@@ -1,0 +1,4 @@
+{"DOM_Keys": [
+ {"kind": "event", "name": "OnCODStruggleEnd", "params": [{"type": "Form", "name": "akVictim"}, {"type": "Form", "name": "akAggressor"}, {"type": "Bool", "name": "abVictimEscaped"}]},
+ {"kind": "event", "name": "OnHunterPrideSelect", "params": [{"type": "Int", "name": "aiOptionID"}, {"type": "Actor", "name": "akTarget"}]}
+]}

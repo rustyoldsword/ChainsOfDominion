@@ -1,0 +1,553 @@
+#include "Capture.h"
+
+#include "Captivity.h"
+#include "Forms.h"
+#include "Input.h"
+#include "Personality.h"
+#include "Registry.h"
+#include "Settings.h"
+#include "Shim.h"
+#include "Struggle.h"
+#include "Vm.h"
+#include "legacy/Pump.h"
+#include "legacy/SceneGuard.h"
+#include "legacy/TargetLock.h"
+
+namespace CoD::Capture
+{
+	namespace
+	{
+		using Clock = std::chrono::steady_clock;
+
+		struct Attempt
+		{
+			RE::FormID        target{ 0 };
+			How               how{ How::ByForce };
+			Clock::time_point key;
+			float             struggle{ -1.0f }, bound{ -1.0f }, committed{ -1.0f };  // seconds after the key
+		};
+
+		std::mutex             g_lock;
+		std::optional<Attempt> g_attempt;
+		std::atomic_bool       g_controlsHeld{ false };
+
+		float Since(const Attempt& a_attempt)
+		{
+			return std::chrono::duration<float>(Clock::now() - a_attempt.key).count();
+		}
+
+		void Notify(const std::string& a_text)
+		{
+			CoD::Notify(a_text);
+		}
+
+		void HoldControls(bool a_hold)
+		{
+			if (g_controlsHeld.exchange(a_hold) == a_hold) {
+				return;
+			}
+			if (auto* map = RE::ControlMap::GetSingleton()) {
+				map->ToggleControls(RE::ControlMap::UEFlag::kMovement, !a_hold, false);
+			}
+		}
+
+		// Papyrus GetRelationshipRank: 4 lover .. 0 acquaintance .. -4 archnemesis
+		int RelationshipRank(RE::Actor* a_a, RE::Actor* a_b)
+		{
+			auto* a = a_a ? a_a->GetActorBase() : nullptr;
+			auto* b = a_b ? a_b->GetActorBase() : nullptr;
+			auto* rel = a && b ? RE::BGSRelationship::GetRelationship(a, b) : nullptr;
+			return rel ? 4 - static_cast<int>(rel->level.get()) : 0;
+		}
+
+		bool IsDown(RE::Actor* a_actor)
+		{
+			const auto* state = a_actor->AsActorState();
+			if (!state) {
+				return false;
+			}
+			if (state->IsUnconscious()) {
+				return true;
+			}
+			if (auto* av = a_actor->AsActorValueOwner(); av && av->GetActorValue(RE::ActorValue::kParalysis) != 0.0f) {
+				return true;
+			}
+			// Acheron "defeated" and Knockout Extensions hold their victims in a bleedout that does not recover
+			return state->GetLifeState() == RE::ACTOR_LIFE_STATE::kBleedout &&
+			       a_actor->GetActorRuntimeData().boolFlags.all(RE::Actor::BOOL_FLAGS::kNoBleedoutRecovery);
+		}
+
+		bool Detects(RE::Actor* a_observer, RE::Actor* a_who)
+		{
+			return a_observer->RequestDetectionLevel(a_who) > 0;  // what Papyrus a_who.IsDetectedBy(a_observer) asks
+		}
+
+		bool Behind(RE::Actor* a_target, RE::Actor* a_player)
+		{
+			// DoM: beyond 110 degrees from where the target faces is outside its far peripheral vision
+			const auto  to = a_player->GetPosition() - a_target->GetPosition();
+			const float heading = std::atan2(to.x, to.y);
+			float       diff = heading - a_target->GetAngleZ();
+			while (diff > RE::NI_PI) {
+				diff -= RE::NI_TWO_PI;
+			}
+			while (diff < -RE::NI_PI) {
+				diff += RE::NI_TWO_PI;
+			}
+			return std::abs(diff) * 180.0f / RE::NI_PI > 110.0f;
+		}
+
+		float HealthShare(RE::Actor* a_actor)
+		{
+			auto* av = a_actor->AsActorValueOwner();
+			const float max = a_actor->GetActorValueMax(RE::ActorValue::kHealth);
+			return av && max > 0.0f ? std::clamp(av->GetActorValue(RE::ActorValue::kHealth) / max, 0.0f, 1.0f) : 1.0f;
+		}
+
+		// DoM's isUnaware / isOverwhelmed, in the order of the original; isOverwhelmed reads the target's personality
+		// (CoD::Personality generates it on first contact).
+		std::function<RE::Actor*(RE::Actor*)>                     g_witnessCheck;
+		std::function<void(RE::Actor*, bool, std::string_view)>   g_outcomeListener;
+		std::unordered_map<RE::FormID, std::pair<float, Clock::time_point>> g_rolls;
+
+		// isOverwhelmed's RandomInt(34, 100), kept per target like the Predator roll
+		std::unordered_map<RE::FormID, std::pair<int, Clock::time_point>> g_overwhelmRolls;
+
+		int KeptOverwhelmRoll(RE::FormID a_target)
+		{
+			const auto now = Clock::now();
+			if (const auto it = g_overwhelmRolls.find(a_target); it != g_overwhelmRolls.end() && now - it->second.second < std::chrono::seconds(60)) {
+				return it->second.first;
+			}
+			const int roll = 34 + std::rand() % 67;
+			g_overwhelmRolls[a_target] = { roll, now };
+			return roll;
+		}
+
+		// DOM_Keys.isOverwhelmed (10385) for one roll x = 34..100, after the relationship >= 4 test (Trusting).
+		// a_why gets DoM's notification text.
+		bool OverwhelmedAt(int x, const std::array<float, 12>& T, int a_rank, bool a_combat, std::string_view a_name, std::string* a_why)
+		{
+			const auto say = [&](const char* a_text) {
+				if (a_why) {
+					*a_why = std::string(a_name) + a_text;
+				}
+			};
+			if (a_rank > 1 && static_cast<float>(x) < T[0]) {  // Honesty
+				say(" should not have trusted your friendship");
+				return true;
+			}
+			if (a_combat) {
+				x -= 34;
+			}
+			if (static_cast<float>(x) < T[6]) {
+				say(" is too wilful to let you have it your way");
+				return false;
+			}
+			if (static_cast<float>(x) < T[7]) {
+				say(" is too tough to let you have it your way");
+				return false;
+			}
+			x += 34;
+			if (static_cast<float>(x) < T[11]) {
+				say(" is too smart to let you have it your way");
+				return false;
+			}
+			if (static_cast<float>(x) < T[9]) {
+				say(" is not going to let you have it your way");
+				return false;
+			}
+			if (a_why) {
+				*a_why = "You grab an unwary " + std::string(a_name);
+			}
+			return true;
+		}
+
+		// share of the 67 possible rolls that overwhelm (what the predator's eye shows)
+		float OverwhelmChance(const std::array<float, 12>& T, int a_rank, bool a_combat)
+		{
+			int wins = 0;
+			for (int x = 34; x <= 100; ++x) {
+				wins += OverwhelmedAt(x, T, a_rank, a_combat, {}, nullptr) ? 1 : 0;
+			}
+			return static_cast<float>(wins) / 67.0f;
+		}
+
+		float KeptRoll(RE::FormID a_target)  // 0..100
+		{
+			const auto now = Clock::now();
+			if (const auto it = g_rolls.find(a_target); it != g_rolls.end() && now - it->second.second < std::chrono::seconds(60)) {
+				return it->second.first;
+			}
+			const float roll = static_cast<float>(std::rand() % 10000) / 100.0f;
+			g_rolls[a_target] = { roll, now };
+			return roll;
+		}
+
+		std::optional<How> Classify(RE::Actor* a_target, std::string& a_why)
+		{
+			auto*       player = RE::PlayerCharacter::GetSingleton();
+			const auto* state = a_target->AsActorState();
+			if (IsDown(a_target)) {
+				return How::Unconscious;
+			}
+			if (state && state->GetSitSleepState() == RE::SIT_SLEEP_STATE::kIsSleeping) {
+				return How::Asleep;
+			}
+			if (!Settings::Bool("AlarmToggleAbduction")) {
+				return Behind(a_target, player) ? How::FromBehind : How::ByForce;  // DoM: alarm off = always unaware
+			}
+			if (RelationshipRank(a_target, player) >= 4) {
+				return How::Trusting;
+			}
+			if (state && state->IsBleedingOut()) {
+				return How::Wounded;
+			}
+			if (!Detects(a_target, player)) {
+				return How::FromBehind;
+			}
+			// aware of the player: weak enough to be taken by force?
+			const float opening = static_cast<float>(Settings::Num("CaptureOpeningHealth"));
+			if (opening > 0.0f && HealthShare(a_target) <= opening) {
+				return How::ByForce;
+			}
+			// DoM's Predator skill roll (the player's skill is a rank on the player). The roll is kept per target for
+			// a minute: pressing the key again does not reroll, walking away and coming back later does.
+			const int predator = std::max(0, Registry::Rank(player, "DOMSkillPredator"));
+			if (KeptRoll(a_target->GetFormID()) < static_cast<float>(predator)) {
+				return How::ByForce;
+			}
+			// isOverwhelmed: the target's personality (generated now if it has none yet, as DoM does here)
+			const auto traits = Personality::Ensure(a_target);
+			std::string line;
+			const bool  overwhelmed = OverwhelmedAt(KeptOverwhelmRoll(a_target->GetFormID()), traits, RelationshipRank(a_target, player), a_target->IsInCombat(),
+				 a_target->GetDisplayFullName(), &line);
+			if (overwhelmed) {
+				Notify(line);
+				return How::ByForce;
+			}
+			a_why = line.empty() ? std::string(a_target->GetDisplayFullName()) + " sees you coming" : line;
+			return std::nullopt;
+		}
+
+		void Outcome(bool a_done, const char* a_what)
+		{
+			Attempt attempt;
+			{
+				std::scoped_lock lock(g_lock);
+				if (!g_attempt) {
+					return;
+				}
+				attempt = *g_attempt;
+				g_attempt.reset();
+			}
+			HoldControls(false);
+			SceneGuard::Set(false, "capture attempt ended");
+			DOMFW::TargetLock::Release(a_what);
+			auto* target = RE::TESForm::LookupByID<RE::Actor>(attempt.target);
+			logger::info("capture: {} {:08X} {} '{}' ({}) in {:.2f} s: struggle +{:.2f}, bound +{:.2f}, committed +{:.2f}", target ? target->GetDisplayFullName() : "?",
+				attempt.target, a_done ? "done" : "failed", a_what, Name(attempt.how), Since(attempt), attempt.struggle, attempt.bound, attempt.committed);
+			if (g_outcomeListener) {
+				g_outcomeListener(target, a_done, a_what);
+			}
+		}
+
+		void Alarm(RE::Actor* a_target)
+		{
+			auto* player = RE::PlayerCharacter::GetSingleton();
+			if (!a_target || !player) {
+				return;
+			}
+			// DoM: the target's crime faction is told of an assault, the target looks at the player and attacks
+			RE::Actor* victim = player;
+			Vm::CallNative(a_target, "SendAssaultAlarm", Vm::Callback{});
+			Vm::CallNative(a_target, "StartCombat", Vm::Callback{}, std::move(victim));
+		}
+
+		void Finish(RE::FormID a_target)
+		{
+			auto* target = RE::TESForm::LookupByID<RE::Actor>(a_target);
+			How   how = How::ByForce;
+			{
+				std::scoped_lock lock(g_lock);
+				if (!g_attempt || g_attempt->target != a_target) {
+					return;
+				}
+				how = g_attempt->how;
+				g_attempt->bound = Since(*g_attempt);
+			}
+			if (!target || Forms::IsDeadState(target)) {
+				Outcome(false, "the victim died");
+				return;
+			}
+			Captivity::Bind(target);
+			const bool ok = Captivity::Enslave(target, how);
+			{
+				std::scoped_lock lock(g_lock);
+				if (g_attempt) {
+					g_attempt->committed = Since(*g_attempt);
+				}
+			}
+			Outcome(ok, ok ? "captured" : "could not be enslaved");
+		}
+
+		void OnKey(bool)
+		{
+			auto* pick = RE::CrosshairPickData::GetSingleton();
+			auto  ref = pick ? pick->GetActiveTarget().get() : nullptr;
+			auto* target = ref ? ref->As<RE::Actor>() : nullptr;
+			if (target) {
+				Try(target);
+			}
+		}
+	}
+
+	const char* Name(How a_how)
+	{
+		static constexpr const char* names[] = { "unconscious", "asleep", "from behind", "trusting", "wounded", "by force" };
+		const auto                   i = static_cast<std::size_t>(a_how);
+		return i < std::size(names) ? names[i] : "?";
+	}
+
+	void Define()
+	{
+		const char* page = "Chains of Dominion";
+		const char* sec = "Capture";
+		Settings::Define("CaptureOpeningHealth", page, sec, "Take by force below this share of health",
+			"A conscious NPC that sees you can only be taken when this weak (the struggle decides). 0 = never by force.", "float", 0.2, 0.0, 1.0, 0.05);
+		Settings::Define("CaptureEssential", page, sec, "Allow essential and quest NPCs",
+			"Capturing a quest NPC can break its quest. A warning is shown either way.", "bool", 1);
+		Settings::Define("CaptureHoldSeconds", page, sec, "Longest time your movement is held", "Safety release of the player's controls.", "float", 6.0, 1.0,
+			30.0, 0.5);
+		Input::Bind("abductionkey", OnKey);
+		Shim::Quiet("DOM_Keys", "OnKeyDown");  // hot keys are read natively (Input.cpp); nothing registers Papyrus keys
+	}
+
+	void Install() {}
+
+	void OnGame()
+	{
+		{
+			std::scoped_lock lock(g_lock);
+			g_attempt.reset();
+		}
+		g_controlsHeld = false;
+	}
+
+	bool InProgress()
+	{
+		std::scoped_lock lock(g_lock);
+		return g_attempt.has_value();
+	}
+
+	std::string Refusal(RE::Actor* a_target)
+	{
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		if (!a_target || !player || a_target->IsPlayerRef()) {
+			return "no target";
+		}
+		if (Forms::IsDeadState(a_target)) {
+			return "You need the Dead Soul Necromantic abduction spell to enslave dead actors";
+		}
+		if (a_target->IsChild()) {
+			return "Children can not be abducted";
+		}
+		if (Registry::IsCaptive(a_target) || Registry::In(a_target, "DOMActorFaction")) {
+			return "Can not abduct a slave or slaver";
+		}
+		if (Forms::InFaction(a_target, Forms::Get<RE::TESFaction>("PlayerFollowerFaction")) ||
+			Forms::FactionRank(a_target, Forms::Get<RE::TESFaction>("CurrentFollowerFaction")).value_or(-2) >= 0 || a_target->IsPlayerTeammate()) {
+			return "Can not abduct a follower";
+		}
+		if (Registry::In(a_target, "DOMActorExcludedFaction")) {
+			return "Actor is in excluded faction";
+		}
+		if (Registry::In(a_target, "DOMActorInTransfer")) {
+			return "Can not abduct a slave or slaver being transfered";
+		}
+		const auto has = [&](const char* a_keyword) {
+			auto* keyword = Forms::Get<RE::BGSKeyword>(a_keyword);
+			return keyword && a_target->HasKeyword(keyword);
+		};
+		const bool npc = has("ActorTypeNPC"), animal = has("ActorTypeAnimal"), creature = has("ActorTypeCreature"), undead = has("ActorTypeUndead");
+		if (Settings::Bool("ForbidAnimalCapture") && animal) {
+			return "Animal capture is turned off";
+		}
+		if (Settings::Bool("ForbidCreatureCapture") && creature) {
+			return "Creature capture is turned off";
+		}
+		if (Settings::Bool("ForbidUndeadCapture") && undead) {
+			return "Undead capture is turned off";
+		}
+		if (!(npc || animal || creature || undead)) {
+			return "This can not be abducted";
+		}
+		if (a_target->IsOnMount()) {
+			return "Can not abduct a rider";
+		}
+		if (InDialogue(a_target)) {
+			return "Can not abduct at the moment, actor is busy";
+		}
+		if (auto* animating = RE::TESForm::LookupByEditorID<RE::TESFaction>("SexLabAnimatingFaction"); animating && Forms::InFaction(a_target, animating)) {
+			return "Can not abduct at the moment, actor is busy";
+		}
+		if (!Settings::Bool("CaptureEssential") && (a_target->IsEssential() || a_target->IsProtected())) {
+			return "Capturing essential NPCs is turned off";
+		}
+		return {};
+	}
+
+	bool Try(RE::Actor* a_target)
+	{
+		if (InProgress() || Struggle::Running()) {
+			return false;
+		}
+		if (SceneGuard::BusyByOthers()) {
+			Notify("Can not abduct at the moment: another scene holds you");
+			logger::info("capture: key refused - another mod's scene is running (_SG_SceneBusy)");
+			return false;
+		}
+		if (const auto refusal = Refusal(a_target); !refusal.empty()) {
+			if (refusal != "no target") {
+				Notify(refusal);
+				logger::info("capture: {} {:08X} refused - {}", a_target->GetDisplayFullName(), a_target->GetFormID(), refusal);
+			}
+			return false;
+		}
+		auto*       player = RE::PlayerCharacter::GetSingleton();
+		std::string why;
+		const auto  how = Classify(a_target, why);
+		if (!how) {
+			if (g_outcomeListener) {
+				g_outcomeListener(a_target, false, "sees you coming");
+			}
+			Notify(why);
+			logger::info("capture: {} {:08X} failed - {} (alarm raised)", a_target->GetDisplayFullName(), a_target->GetFormID(), why);
+			Alarm(a_target);
+			return false;
+		}
+		if (g_witnessCheck && Settings::Bool("AlarmToggleWitness") && *how != How::Trusting) {
+			if (auto* witness = g_witnessCheck(a_target)) {
+				Notify(std::string(witness->GetDisplayFullName()) + " saw everything!");
+				logger::info("capture: {} {:08X} failed - witness {} {:08X} (alarm raised)", a_target->GetDisplayFullName(), a_target->GetFormID(),
+					witness->GetDisplayFullName(), witness->GetFormID());
+				if (g_outcomeListener) {
+					g_outcomeListener(a_target, false, "a witness saw it");
+				}
+				Alarm(a_target);
+				return false;
+			}
+		}
+		const auto id = a_target->GetFormID();
+		{
+			std::scoped_lock lock(g_lock);
+			g_attempt = Attempt{ id, *how, Clock::now() };
+		}
+		// from the key to the outcome nothing else may take the player (SLHH, BaboDialogue, SL Survival respect the bit)
+		SceneGuard::Set(true, "capture attempt");
+		DOMFW::TargetLock::Hold("capture attempt");
+		HoldControls(true);
+		const float hold = static_cast<float>(Settings::Num("CaptureHoldSeconds"));
+		auto        left = std::make_shared<float>(hold);
+		DOMFW::RunEvery(std::chrono::milliseconds(250), [id, left] {
+			*left -= 0.25f;
+			bool mine = false;
+			{
+				std::scoped_lock lock(g_lock);
+				mine = g_attempt && g_attempt->target == id;
+			}
+			if (!mine) {
+				return false;
+			}
+			if (*left <= 0.0f && !Struggle::Running()) {
+				HoldControls(false);  // never leave the player frozen
+				return false;
+			}
+			return true;
+		});
+		if ((a_target->IsEssential() || a_target->IsProtected()) && a_target->GetActorBase() && a_target->GetActorBase()->IsUnique()) {
+			Notify(std::string(a_target->GetDisplayFullName()) + " matters to someone's story - holding them may break a quest");
+		}
+		const bool conscious = *how == How::ByForce;
+		if (conscious && Struggle::Begin(a_target, Behind(a_target, player), [id](RE::Actor*, bool a_escaped) {
+				{
+					std::scoped_lock lock(g_lock);
+					if (g_attempt && g_attempt->target == id) {
+						g_attempt->struggle = Since(*g_attempt);
+					}
+				}
+				if (a_escaped) {
+					auto* victim = RE::TESForm::LookupByID<RE::Actor>(id);
+					Notify(std::string(victim ? victim->GetDisplayFullName() : "Your prey") + " breaks free");
+					Outcome(false, "broke free of the struggle");
+					Alarm(victim);
+				} else {
+					Finish(id);
+				}
+			})) {
+			return true;  // the struggle decides
+		}
+		static constexpr const char* lines[] = { "You quietly check your fallen prey ", "You surprise your prey in its sleep: ", "You sneak behind ",
+			"Trustfully in your hands: ", "Wounded and unaware of your attack: ", "You manage to overwhelm " };
+		Notify(std::string(lines[static_cast<std::size_t>(*how)]) + a_target->GetDisplayFullName());
+		Finish(id);
+		return true;
+	}
+
+	Outlook Peek(RE::Actor* a_target)
+	{
+		Outlook out;
+		out.reason = Refusal(a_target);
+		if (!out.reason.empty()) {
+			return out;
+		}
+		if (SceneGuard::BusyByOthers()) {
+			out.reason = "another scene holds you";
+			return out;
+		}
+		auto*       player = RE::PlayerCharacter::GetSingleton();
+		const auto* state = a_target->AsActorState();
+		out.possible = true;
+		out.chance = 1.0f;
+		out.certain = true;
+		if (IsDown(a_target)) {
+			out.how = How::Unconscious;
+		} else if (state && state->GetSitSleepState() == RE::SIT_SLEEP_STATE::kIsSleeping) {
+			out.how = How::Asleep;
+		} else if (!Settings::Bool("AlarmToggleAbduction")) {
+			out.how = Behind(a_target, player) ? How::FromBehind : How::ByForce;
+			if (out.how == How::ByForce) {  // Try() starts the struggle for it when the QTE mod is there
+				out.struggle = Struggle::Available();
+				out.certain = !out.struggle;
+			}
+		} else if (RelationshipRank(a_target, player) >= 4) {
+			out.how = How::Trusting;
+		} else if (state && state->IsBleedingOut()) {
+			out.how = How::Wounded;
+		} else if (!Detects(a_target, player)) {
+			out.how = How::FromBehind;
+		} else {
+			out.how = How::ByForce;
+			out.certain = false;
+			out.seesPlayer = true;
+			out.struggle = Struggle::Available();
+			const float opening = static_cast<float>(Settings::Num("CaptureOpeningHealth"));
+			if (opening > 0.0f && HealthShare(a_target) <= opening) {
+				out.chance = 1.0f;  // open to a capture by force: the struggle (when installed) decides
+				out.certain = !out.struggle;
+			} else {
+				// the Predator skill roll, then isOverwhelmed against the target's personality (the same two steps the
+				// key takes; the personality is generated on the first look, as DoM's own checks would on first contact)
+				const float skill = std::clamp(static_cast<float>(std::max(0, Registry::Rank(player, "DOMSkillPredator"))) / 100.0f, 0.0f, 1.0f);
+				const float overwhelm = OverwhelmChance(Personality::Ensure(a_target), RelationshipRank(a_target, player), a_target->IsInCombat());
+				out.chance = skill + (1.0f - skill) * overwhelm;
+				out.reason = "sees you";
+			}
+		}
+		return out;
+	}
+
+	void SetWitnessCheck(std::function<RE::Actor*(RE::Actor*)> a_check) { g_witnessCheck = std::move(a_check); }
+
+	void SetOutcomeListener(std::function<void(RE::Actor*, bool, std::string_view)> a_listener) { g_outcomeListener = std::move(a_listener); }
+}

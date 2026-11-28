@@ -1,0 +1,14 @@
+/build/
+/.xmake/
+/lib/
+/inventory/
+/shims/pex/
+__pycache__/
+*.pdb
+*.dll
+*.pex
+*.esp
+*.esl
+*.esm
+*.log
+tools/leak_patterns.txt
