@@ -1962,6 +1962,13 @@ namespace CoD::CoreLib
 		if (now - last >= std::chrono::seconds(2)) {
 			last = now;
 			SetFollowCounters();
+			// DoM checked the slap tool only at start-up / load and on the MCM toggle. Here the start-up runs at kNewGame,
+			// and Alternate Perspective's start (APMQ101: PlayerRef.RemoveAllItems()) then takes it - a new game had no
+			// slap tool until the first load (owner, 02.12). The MCM toggle has no hook here either, so both are kept
+			// by the same check every 2 s.
+			if (auto* player = Player(); player && player->Is3DLoaded()) {
+				CheckPlayersEquipment();
+			}
 		}
 	}
 }

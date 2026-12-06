@@ -1,0 +1,83 @@
+<config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://qconsulting.ca/fo3/ModConfig5.0.xsd">
+	<moduleName>DOM Chains of Dominion 0.9.0 (Beta)</moduleName>
+	<installSteps order="Explicit">
+		<installStep name="Main mod">
+			<optionalFileGroups order="Explicit">
+				<group name="Chains of Dominion" type="SelectAll">
+					<plugins order="Explicit">
+						<plugin name="Diary of Mine 8.5.6f + Chains of Dominion">
+							<description>Required. Diary of Mine 8.5.6f (dialogue, voice, packages, items, animations) with Chains of Dominion: every Diary of Mine script function runs inside one SKSE plugin instead of Papyrus. Settings and the slave panel are in SKSE Menu Framework.
+
+Requirements: Skyrim SE 1.6.1170, SKSE 2.2.8, Address Library, PapyrusUtil SE, powerofthree's Papyrus Extender, powerofthree's Tweaks, SKSE Menu Framework, Open Animation Replacer, and Pandora / Nemesis / FNIS - run it after installing.
+
+Do not install the original Diary of Mine, Diary Of Mine Framework or Diary Of Mine - Patches next to this. Start a new game.</description>
+							<files>
+								<folder source="00 Main" destination="" priority="0" />
+							</files>
+							<typeDescriptor>
+								<type name="Required" />
+							</typeDescriptor>
+						</plugin>
+					</plugins>
+				</group>
+			</optionalFileGroups>
+		</installStep>
+		<installStep name="Options">
+			<optionalFileGroups order="Explicit">
+				<group name="Diary of Mine plugins" type="SelectAny">
+					<plugins order="Explicit">
+						<plugin name="Farmhands">
+							<description>DOMFarmhands.esp from Diary of Mine: dialogue to hire farmhands and a steward for your farm of the Creation Club "Farming" content. Needs ccvsvsse004-beafarmer.esl (Anniversary Edition).</description>
+							<files>
+								<folder source="10 Farmhands" destination="" priority="0" />
+							</files>
+							<typeDescriptor>
+								<dependencyType>
+									<defaultType name="NotUsable" />
+									<patterns>
+										<pattern>
+											<dependencies operator="And">
+												<fileDependency file="ccvsvsse004-beafarmer.esl" state="Active" />
+											</dependencies>
+											<type name="Optional" />
+										</pattern>
+									</patterns>
+								</dependencyType>
+							</typeDescriptor>
+						</plugin>
+						<plugin name="Sexy Bandit Captives">
+							<description>DOMSBC.esp from Diary of Mine: enslave the captives of Sexy Bandit Captives. Needs Sexy Bandit Captives, SexLab and SexLab Aroused (SexyBanditCaptives.esp, SexLab.esm, SexLabAroused.esm).</description>
+							<files>
+								<folder source="11 Sexy Bandit Captives" destination="" priority="0" />
+							</files>
+							<typeDescriptor>
+								<dependencyType>
+									<defaultType name="NotUsable" />
+									<patterns>
+										<pattern>
+											<dependencies operator="And">
+												<fileDependency file="SexyBanditCaptives.esp" state="Active" />
+												<fileDependency file="SexLab.esm" state="Active" />
+												<fileDependency file="SexLabAroused.esm" state="Active" />
+											</dependencies>
+											<type name="Optional" />
+										</pattern>
+									</patterns>
+								</dependencyType>
+							</typeDescriptor>
+						</plugin>
+						<plugin name="Farengar's Study">
+							<description>paradise_halls_farengars_study.esp from Diary of Mine: 16 objects added to Dragonsreach and a short dialogue with Farengar about your "new hobby". Needs nothing else.</description>
+							<files>
+								<folder source="12 Farengars Study" destination="" priority="0" />
+							</files>
+							<typeDescriptor>
+								<type name="Optional" />
+							</typeDescriptor>
+						</plugin>
+					</plugins>
+				</group>
+			</optionalFileGroups>
+		</installStep>
+	</installSteps>
+</config>

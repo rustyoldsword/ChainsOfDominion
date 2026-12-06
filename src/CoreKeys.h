@@ -16,6 +16,8 @@ namespace CoD::CoreKeys
 	void MenuInspect(RE::Actor* a_actor);     // DOMDoInspectMenu
 	void MenuAttention(RE::Actor* a_actor);   // DOMDoAttentionMenu
 	void MenuDrink(RE::Actor* a_actor);       // DOMDoDrinkThis
+	bool LeashFramework();                    // Leash.esm / Leash.esp loaded (DOM_Core 1506 DOM_HasLeash)
+	void Leash(RE::Actor* a_actor, int a_type);  // one choice of the leash wheel (K 4831): 0..4 leash types, 5 to an actor, 6 to the spot, 7 unleash
 	void MenuBathing(RE::Actor* a_actor);     // DOMDoUpkeeping 0 -> ShowDOMBathingMenu
 	void MenuSex(RE::Actor* a_actor);         // DOMDoSexMenu
 	void MenuRape(RE::Actor* a_actor);        // DOMDoRapeMenu

@@ -68,6 +68,7 @@ namespace CoD::Registry
 		std::unordered_map<RE::FormID, std::int16_t>  ranks;   // faction -> rank; absent = not a member
 		RE::FormID   bag{ 0 };        // the slave's bundle: a DOMInventoryBag container placed in DoM's hidden cell (PERS v2)
 		RE::FormID   oldOutfit{ 0 };  // the outfit taken off its own base, given back on release (PERS v2)
+		std::vector<std::pair<RE::FormID, std::uint32_t>> roles;  // quest + alias id it was cleared from, given back on release (PERS v3)
 
 		[[nodiscard]] bool Is(Flag a_flag) const { return (flags & a_flag) != 0; }
 	};

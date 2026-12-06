@@ -25,7 +25,13 @@ namespace CoD::Animator
 	bool Play(RE::Actor* a_slave, RE::Actor* a_partner, std::string_view a_key, bool a_bounded, int a_scenes = -1);
 	// as Play, with the scenes chosen by index and played in this order (DoM's check sequences call PlayJSONAnimation(i)
 	// for some scenes and skip others: the grab, the bath of another actor). Indices past the key's scenes are dropped.
-	bool PlayScenes(RE::Actor* a_slave, RE::Actor* a_partner, std::string_view a_key, bool a_bounded, std::vector<int> a_order);
+	// a_maxSeconds > 0: when the scenes' timers add up to more, every scene is shortened in proportion to fit.
+	bool PlayScenes(RE::Actor* a_slave, RE::Actor* a_partner, std::string_view a_key, bool a_bounded, std::vector<int> a_order,
+		float a_maxSeconds = 0.0f);
 	[[nodiscard]] int SceneCount(std::string_view a_key);  // DOM_Actor.GetNbAnimScenes: 0 for an unknown key
+	// a woman other than the player, and modesty animations are installed - ours (OAR ChainsOfDominion_Modesty, shipped with
+	// the mod) or Dynamic Feminine Female Modesty: they cover her standing and walking alike, so DoM's fixed full-body
+	// cover idle is not played on her
+	[[nodiscard]] bool ModestyCovers(RE::Actor* a_actor);
 	[[nodiscard]] bool Busy(RE::Actor* a_actor);  // in a scene of this module
 }

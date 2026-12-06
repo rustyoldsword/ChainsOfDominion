@@ -74,7 +74,7 @@ def main():
         sys.exit("no ChainsOfDominion.dll under build\\ - run tools\\build.ps1 first")
     pex_dir = os.path.join(ROOT, "shims", "pex")
     pex = sorted(f for f in os.listdir(pex_dir) if f.lower().endswith(".pex")) if os.path.isdir(pex_dir) else []
-    data = ["shim-table.json", "forms.json", "settings-schema.json"]
+    data = ["shim-table.json", "forms.json", "settings-schema.json", "anchors.json"]
 
     bad = {}
     for p in [dll] + [os.path.join(pex_dir, f) for f in pex] + [os.path.join(ROOT, "data", f) for f in data]:

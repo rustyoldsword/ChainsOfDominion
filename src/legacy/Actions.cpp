@@ -289,14 +289,15 @@ namespace DOMFW::Actions
 				{ "DOMDoAbuseMenu", 7, 7, "promise",
 					[](const Call& c) { return c.view.behaviour != "flee_and_cower" && (CoD::Interactions::Promise(c.actor, nullptr, ""), true); } },
 				// the upkeep wheel of DOMDoAbuseMenu 1 (leftovers port): 0 she washes herself (DOM_Interactor.Interact_Bathing),
-				// 5 "Drink this" (DOMDoDrink: the potion she or you carry - OrderDrinkThis with None)
+				// 5 "Drink this" = DOM_Keys.DOMDoDrinkThis: DoM's drink wheel first (Skooma / alcohol / love / lust / lash /
+				// mind, K 6160). Until 04.12 it went straight to OrderDrinkThis with None, which only looks for DoM's own
+				// four potions: with none of them carried nothing happened ("no potion found", owner)
 				{ "DOMDoAbuseMenu", 1, 1, "upkeep: bathing / drink",
 					[](const Call& c) {
 						if (c.view.behaviour == "flee_and_cower") {
 							return false;
 						}
-						c.detail == 5 ? CoD::Drinks::Interact(c.actor, RE::PlayerCharacter::GetSingleton(), "") :
-										CoD::Bathing::InteractBathing(c.actor, RE::PlayerCharacter::GetSingleton());
+						c.detail == 5 ? CoD::CoreKeys::MenuDrink(c.actor) : CoD::Bathing::InteractBathing(c.actor, RE::PlayerCharacter::GetSingleton());
 						return true;
 					} },
 				// DOM_Keys.DOMDoPutInBag (K 11067): into a sack the player carries
@@ -335,6 +336,16 @@ namespace DOMFW::Actions
 					[](const Call& c) { return c.view.behaviour != "flee_and_cower" && (CoD::ActorAlias::PanelMasturbate(c.actor, std::mt19937{ std::random_device{}() }() % 3), true); } },
 				// CoreKeys (DOM_Keys' own menus, K <line>): the sub-wheel of the action opens as DoM's wheel or message
 				{ "DOMDoPutInBag", kNoChoice, kNoChoice, "put in bag (K 11067)", [](const Call& c) { CoD::CoreKeys::PutInBag(c.actor); return true; } },
+				// the leash wheel (K 4831 DOMDoLeashMenu, reached in DoM from the follow / wait / stand wheels, option 7):
+				// 0..4 the leash types, 5 to another actor, 6 to the spot, 7 unleash. Needs Leash Framework (Leash.esm)
+				{ "DOMDoLeash", 0, 7, "leash (K 4831)",
+					[](const Call& c) {
+						if (!CoD::CoreKeys::LeashFramework() || c.view.behaviour == "flee_and_cower") {
+							return false;
+						}
+						CoD::CoreKeys::Leash(c.actor, c.choice);
+						return true;
+					} },
 				{ "DOMDoFavor", kNoChoice, kNoChoice, "order to (K 6547)",
 					[](const Call& c) { return c.view.behaviour != "flee_and_cower" && (CoD::CoreKeys::Favor(c.actor), true); } },
 				{ "DOMDoUpkeeping", 4, 4, "follow actor (K 7654)",
@@ -494,6 +505,7 @@ namespace DOMFW::Actions
 		const char* CanCuff(const V& v) { return v.tied ? "She is held in place" : nullptr; }
 		const char* NotCuffed(const V& v) { return v.cuffsKind >= 0 ? nullptr : "She wears none of these"; }
 		const char* NoBlindfold(const V& v) { return v.blindfold ? nullptr : "She wears no blindfold"; }
+		const char* NeedsLeash(const V&) { return CoD::CoreKeys::LeashFramework() ? nullptr : "Needs Leash Framework (Leash.esm)"; }
 
 		// Body tab: a level of a limb can go only while it is still there
 		template <int Limb, int Rank>
@@ -617,6 +629,15 @@ namespace DOMFW::Actions
 					Blocked(Tog("cuffs_armbinder", "Armbinder", "Her arms bound together behind her", "DOMDoTieUpMenu", { 7, 5 }, [](const V& v) { return v.cuffsKind == 5; }),
 						CanCuff),
 					Blocked(Btn("uncuff", "Uncuff", "Every cuff, yoke or binder of these comes off", "DOMDoTieUpMenu", { 7, 6 }), NotCuffed) } },
+				{ "Leash", {
+					Blocked(Btn("leash_mine", "Leash", "Your leash on her collar; she follows you on it", "DOMDoLeash", { 0 }), NeedsLeash),
+					Blocked(Btn("leash_chain", "Neck chain", "A chain on her neck", "DOMDoLeash", { 1 }), NeedsLeash),
+					Blocked(Btn("leash_rope", "Neck rope", "A rope round her neck", "DOMDoLeash", { 2 }), NeedsLeash),
+					Blocked(Btn("leash_runic", "Runic chain", "A runic chain on her neck", "DOMDoLeash", { 3 }), NeedsLeash),
+					Blocked(Btn("leash_body", "Body rope", "A rope tied round her body", "DOMDoLeash", { 4 }), NeedsLeash),
+					Blocked(More("leash_to", "Leash to", "Hand her leash to another slave", "DOMDoLeash", { 5 }), NeedsLeash),
+					Blocked(More("leash_spot", "Tie to spot", "Tie her leash here: left, back, front, floor or right", "DOMDoLeash", { 6 }), NeedsLeash),
+					Blocked(Btn("unleash", "Unleash", "Every leash on her comes off", "DOMDoLeash", { 7 }), NeedsLeash) } },
 				{ "Release", {
 					Btn("bag", "Put in bag", "Put her in a sack you carry", "DOMDoPutInBag"),
 					Blocked(Btn("untie", "Untie", "Free her from the rope", "DOMDoUntie"), NotTied),

@@ -183,7 +183,7 @@ namespace DOMFW::Acheron
 					break;
 				case Choice::kRegrow:
 					if (!TakeRegrowth()) {
-						RE::SendHUDMessage::ShowHUDMessage("You have no Potion of Regrowth");
+						CoD::Notify("You have no Potion of Regrowth");
 						break;
 					}
 					Amputator("HealActor", actor);

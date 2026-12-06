@@ -4,8 +4,8 @@
 //
 // DoM keeps "tearfulness" as state: up to three levels on DOM_Actor (tears_map0..2), lowered by calming events and
 // cleared by comforting. Stock DoM draws each level as a SlaveTats face tattoo. With Lacrima installed DOM_Actor asks
-// TearsSet instead: a level that goes up cries a burst now; while the level holds, a short cry repeats now and then;
-// level 0 stops. Lacrima forgets crying on load, so the levels are kept in the co-save ('TEAR') and the repeats
+// TearsSet instead: a level that goes up starts crying hard from all four streams; while the level holds she cries
+// without a break (asked again every 20-40 s) and sheds extra tears from both eyes every few seconds; level 0 stops. Lacrima forgets crying on load, so the levels are kept in the co-save ('TEAR') and the repeats
 // resume after a load. Without Lacrima (no Lacrima.dll, or a Lacrima script without CryEx) TearsAvailable is false
 // and DOM_Actor uses its SlaveTats tattoos as before.
 namespace DOMFW::Tears

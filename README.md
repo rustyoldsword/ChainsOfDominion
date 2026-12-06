@@ -3,9 +3,11 @@
 Diary of Mine 8.5.6f running on one SKSE plugin. `DiaryOfMine.esm` stays the untouched master (dialogue, voice,
 packages, items); the core of Diary of Mine - its quest, alias and library scripts - is replaced by stubs whose every
 function is a native of this plugin, and the dialogue fragments keep their original bodies, compiled against those
-stubs. The settings live in SKSE Menu Framework. Skyrim SE/AE 1.6.1170.
+stubs. The settings live in SKSE Menu Framework. Skyrim AE 1.6.1170.
 
-Work in progress: not released yet.
+Mod page: https://dwemermods.com/mods/6510 (DOM Chains of Dominion). This repository holds the source code. Assets
+and a ready build (Diary of Mine 8.5.6f included) are in the mod archive on the mod page; each GitHub release carries
+the exact `ChainsOfDominion.dll` of that archive.
 
 ## Layout
 
@@ -19,9 +21,13 @@ Work in progress: not released yet.
 - `tools/` - generators and checks (Python 3): `gen_shims.py` / `build_shims.py` (stubs and compiled scripts),
   `gen_forms.py`, `gen_settings.py`, `gen_mind_shims.py`, `check_shims.py`, `check_handlers.py` (every native has
   exactly one handler), `unhandled.py`, `upstream_diff.py` (what changed in a new Diary of Mine version),
-  `build.ps1` and `deploy.py` (build and install into a Mod Organizer 2 mod folder).
+  `build.ps1` and `deploy.py` (build and install into a Mod Organizer 2 mod folder). The MCM inventory generator
+  that `gen_settings.py` and `upstream_diff.py` read from is not published; `data/settings-schema.json` is its
+  result for 8.5.6f.
 - `docs/analysis/` - the behaviour contracts and port notes of each part, read against the Diary of Mine sources.
 - `port-map.json` - the ledger of the Diary of Mine functions and where each one lives now.
+- `release/` - the repack builder (`build_repack.py`: Diary of Mine 8.5.6f + this plugin into one FOMOD) and its
+  FOMOD config.
 
 ## Building
 

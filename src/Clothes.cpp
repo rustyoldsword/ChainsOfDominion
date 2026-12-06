@@ -177,10 +177,15 @@ namespace CoD::Clothes
 				slots == 0x00200000) {
 				return true;
 			}
-			if (Opt("MaskPubicArea") && slots == 0x00400000) {
+			// slot 52 is pubic hair and 48 / 53-55 the "fill her up" meshes - parts of the body that a strip leaves on. DoM bug,
+			// fixed: it judged by the slot alone, so real clothing in those slots was never taken off either - Beeing
+			// Female's sanitary napkin (52) and tampon (54) stayed on every slave (owner, 05.12). A piece that carries a
+			// clothing or armour keyword is clothing.
+			const bool clothing = HasAnyKw(armor, { "ArmorClothing", "ArmorLight", "ArmorHeavy", "VendorItemClothing", "VendorItemArmor" });
+			if (Opt("MaskPubicArea") && slots == 0x00400000 && !clothing) {
 				return true;
 			}
-			if (Opt("MaskFillHerUp") && (slots == 0x00040000 || slots == 0x00800000 || slots == 0x01000000 || slots == 0x02000000)) {
+			if (Opt("MaskFillHerUp") && (slots == 0x00040000 || slots == 0x00800000 || slots == 0x01000000 || slots == 0x02000000) && !clothing) {
 				return true;
 			}
 			return false;

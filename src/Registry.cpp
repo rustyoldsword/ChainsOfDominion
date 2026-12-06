@@ -8,7 +8,7 @@ namespace CoD::Registry
 {
 	namespace
 	{
-		constexpr std::uint32_t kVersion = 2;  // 2: + bag, oldOutfit at the end of each entry (1 is still read)
+		constexpr std::uint32_t kVersion = 3;  // 2: + bag, oldOutfit; 3: + roles, at the end of each entry (1 and 2 are still read)
 
 		std::recursive_mutex                        g_lock;
 		std::unordered_map<RE::FormID, Person>      g_people;
@@ -235,12 +235,17 @@ namespace CoD::Registry
 			}
 			a_serde->WriteRecordData(p.bag);
 			a_serde->WriteRecordData(p.oldOutfit);
+			a_serde->WriteRecordData(static_cast<std::uint32_t>(p.roles.size()));
+			for (const auto& [quest, alias] : p.roles) {
+				a_serde->WriteRecordData(quest);
+				a_serde->WriteRecordData(alias);
+			}
 		}
 	}
 
 	void Load(SKSE::SerializationInterface* a_serde, std::uint32_t a_version, std::uint32_t)
 	{
-		if (a_version != kVersion && a_version != 1) {
+		if (a_version != kVersion && a_version != 1 && a_version != 2) {
 			logger::warn("registry: PERS record version {} is not readable by this build (expects {}) - skipped", a_version, kVersion);
 			return;
 		}
@@ -296,6 +301,17 @@ namespace CoD::Registry
 			}
 			if (!cut && a_version >= 2) {
 				cut = !Read(a_serde, p.bag) || !Read(a_serde, p.oldOutfit);
+			}
+			if (!cut && a_version >= 3) {
+				cut = !Read(a_serde, n) || n > 4096;
+				for (std::uint32_t r = 0; r < n && !cut; ++r) {
+					RE::FormID    quest{}, rq{};
+					std::uint32_t alias{};
+					cut = !Read(a_serde, quest) || !Read(a_serde, alias);
+					if (!cut && a_serde->ResolveFormID(quest, rq)) {
+						p.roles.emplace_back(rq, alias);
+					}
+				}
 			}
 			if (cut) {
 				logger::warn("registry: PERS record cut short at entry {} of {}", i, count);

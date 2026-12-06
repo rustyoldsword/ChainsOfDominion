@@ -265,6 +265,9 @@ namespace DOMFW::Panel
 				{ "cuffs_yoke", "cuffs" }, { "cuffs_armbinder", "cuffs" }, { "uncuff", "cmd_untie" },
 				{ "all_orders", "tab_orders" }, { "all_status", "tab_nature" }, { "all_treat", "tab_treat" }, { "all_train", "tab_train" },
 				{ "all_clothes", "tab_clothes" }, { "all_upkeep", "bathing" }, { "all_attention", "attention" },
+				// the Leash group (04.12) had no art of its own and drew the stand-in question mark (owner, 05.12)
+				{ "leash_mine", "badge_collar" }, { "leash_chain", "chains" }, { "leash_rope", "badge_tied" }, { "leash_runic", "badge_marked" },
+				{ "leash_body", "cmd_tie" }, { "leash_to", "follow_actor" }, { "leash_spot", "post" }, { "unleash", "cmd_untie" },
 				// the right limbs draw the left ones, mirrored in Icon
 				{ "amp_arm_r_0", "amp_arm_l_0" }, { "amp_arm_r_1", "amp_arm_l_1" }, { "amp_arm_r_2", "amp_arm_l_2" },
 				{ "amp_leg_r_0", "amp_leg_l_0" }, { "amp_leg_r_1", "amp_leg_l_1" }, { "amp_leg_r_2", "amp_leg_l_2" }
@@ -275,7 +278,13 @@ namespace DOMFW::Panel
 
 		void Icon(im::ImDrawList* a_list, const Fonts& a_fonts, std::string_view a_id, ImVec2 a_center, float a_size, ImU32 a_col)
 		{
-			if (auto texture = Texture(Art(a_id))) {
+			// the action's own picture first; the shared art only when it has none (the Leash group borrows until its sheet
+			// is cut, design sheet_9_leash.png)
+			auto texture = Texture(a_id);
+			if (!texture) {
+				texture = Texture(Art(a_id));
+			}
+			if (texture) {
 				const float h = a_size * 0.5f;
 				const bool  mirrored = a_id.starts_with("amp_"sv) && a_id.find("_r_"sv) != std::string_view::npos;
 				dl::AddImage(a_list, texture, { a_center.x - h, a_center.y - h }, { a_center.x + h, a_center.y + h }, { mirrored ? 1.0f : 0.0f, 0 }, { mirrored ? 0.0f : 1.0f, 1 }, a_col);

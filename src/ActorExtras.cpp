@@ -490,7 +490,17 @@ namespace CoD::ActorAlias
 				Shim::On("DOM_Animator", g.fn, [&g](C& c) { c.Return(PoseFor(ScriptActor(c, 0), g.male, g.female, g.maleDefault, g.femaleDefault)); });
 			}
 			for (const auto& g : kSlaveGetters) {
-				Shim::On("DOM_Animator", g.fn, [&g](C& c) { c.Return(PoseFor(ScriptActor(c, 0), g.male, g.female, g.maleDefault, g.femaleDefault)); });
+				Shim::On("DOM_Animator", g.fn, [&g](C& c) {
+					auto* actor = ScriptActor(c, 0);
+					// the cover and shamed poses (the same idles) of a woman Dynamic Feminine Female Modesty covers: the default
+					// state (Mind::aa_Anim_CoverSelf / aa_Anim_Shamed)
+					const std::string_view fn(g.fn);
+					if ((fn == "GetCoveringPose" || fn == "GetShamedPose") && Animator::ModestyCovers(actor)) {
+						c.Return(std::string("IdleForceDefaultState"));
+						return;
+					}
+					c.Return(PoseFor(actor, g.male, g.female, g.maleDefault, g.femaleDefault));
+				});
 			}
 			for (const auto& g : kGetters) {
 				Shim::On("DOM_Animator", std::string(g.fn) + "NPC", [&g](C& c) { c.Return(PoseFor(c.Arg<RE::Actor*>(0), g.male, g.female, g.maleDefault, g.femaleDefault)); });

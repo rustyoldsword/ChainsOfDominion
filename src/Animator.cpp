@@ -1,5 +1,6 @@
 #include "Animator.h"
 
+#include "Align.h"
 #include "Captivity.h"
 #include "Forms.h"
 #include "Registry.h"
@@ -8,6 +9,7 @@
 
 #include <nlohmann/json.hpp>
 #include <random>
+#include <shared_mutex>
 
 // Diary of Mine 8.5.6f JSON animations, natively. Contract: docs-mind2-contract.md section 4.
 namespace CoD::Animator
@@ -43,6 +45,16 @@ namespace CoD::Animator
 			return a_text.substr(i);
 		}
 
+		// DoM bug, fixed: Animations.json sends DOMBaboStripMotionS03Idle_A02 to the partner (the pause between the stages
+		// of every kiss, pat, chin, cheek and butt slap scene), but the FNIS list registers that clip as
+		// DoMBaboStripMotionS03Idle_A03 - the event never fired and the partner stood in the last pose of the stage before
+		std::string FixEvent(std::string a_event)
+		{
+			std::string low(a_event);
+			std::ranges::transform(low, low.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+			return low == "dombabostripmotions03idle_a02" ? std::string("DoMBaboStripMotionS03Idle_A03") : a_event;
+		}
+
 		std::vector<std::string> Strings(const nlohmann::json& a_entry, const char* a_field)
 		{
 			std::vector<std::string> out;
@@ -51,10 +63,10 @@ namespace CoD::Animator
 				return out;
 			}
 			if (it->is_string()) {
-				out.push_back(Trim(it->get<std::string>()));
+				out.push_back(FixEvent(Trim(it->get<std::string>())));
 			} else if (it->is_array()) {
 				for (const auto& v : *it) {
-					out.push_back(v.is_string() ? Trim(v.get<std::string>()) : std::string{});
+					out.push_back(v.is_string() ? FixEvent(Trim(v.get<std::string>())) : std::string{});
 				}
 			}
 			return out;
@@ -104,6 +116,13 @@ namespace CoD::Animator
 			int                                   prev{ -1 };  // the scene index played before (its angle)
 			RE::NiPoint3                          anchor{};
 			float                                 heading{ 0.0f };  // radians
+			float                                 scale{ 1.0f };    // < 1: the scenes are shortened to fit a_maxSeconds
+			bool                                  slaveGhost{ false }, partnerGhost{ false };  // capsule collisions turned off by us
+			bool                                  playerAIDriven{ false };                     // Game.SetPlayerAIDriven()
+			float                                 drift{ 0.0f };  // the farthest either actor was found from the spot
+			bool                                  rescaled{ false };  // ScaleActorToOther: the slave's own scale is kept here
+			float                                 slaveScale{ 1.0f };
+			std::chrono::steady_clock::time_point start{ std::chrono::steady_clock::now() };
 			std::chrono::steady_clock::time_point next{};
 		};
 		std::vector<Running> g_running;
@@ -129,14 +148,148 @@ namespace CoD::Animator
 			}
 		}
 
+		bool Pinned(RE::FormID a_id);  // below, with the pin
+
 		void Place(RE::Actor* a_actor, const RE::NiPoint3& a_pos, float a_heading)  // SyncActorLocation 975 / Snap 997
 		{
 			if (!a_actor || !a_actor->Is3DLoaded()) {
 				return;
 			}
-			const float degrees = a_heading * 180.0f / RE::NI_PI;
-			Vm::CallNative(a_actor, "SetPosition", Vm::Callback{}, a_pos.x, a_pos.y, a_pos.z);
-			Vm::CallNative(a_actor, "SetAngle", Vm::Callback{}, 0.0f, 0.0f, degrees);
+			// Native and at once, as SexLab P+ reasserts its scene actors (ReassertPlacement). Until 05.12 this was Papyrus
+			// SetPosition / SetAngle through the VM: proven live on 05.12 in Arcadia's Cauldron that a queued Papyrus
+			// SetPosition or MoveTo on the player did not move her at all (the console moveto did), so in the choke from
+			// behind the player stayed 150 units off the slave's spot and the two halves played apart
+			a_actor->SetAngle(RE::NiPoint3{ 0.0f, 0.0f, a_heading });
+			a_actor->SetPosition(a_pos, true);
+			a_actor->Update3DPosition(true);
+			if (Pinned(a_actor->GetFormID())) {
+				a_actor->DetachCharController();  // placing the controller may have attached it again
+			}
+		}
+
+		// Snap 997: placed again when more than 1 unit off or turned by more than 2 degrees (always on the first scene)
+		void Snap(RE::Actor* a_actor, const RE::NiPoint3& a_pos, float a_heading, bool a_always)
+		{
+			if (!a_actor || !a_actor->Is3DLoaded()) {
+				return;
+			}
+			float turn = std::fabs(a_actor->GetAngleZ() - a_heading);
+			while (turn > RE::NI_TWO_PI) {
+				turn -= RE::NI_TWO_PI;
+			}
+			if (turn > RE::NI_PI) {
+				turn = RE::NI_TWO_PI - turn;
+			}
+			if (a_always || a_actor->GetPosition().GetDistance(a_pos) > 1.0f || turn > 2.0f * RE::NI_PI / 180.0f) {
+				Place(a_actor, a_pos, a_heading);
+			}
+		}
+
+		// The size the actor is drawn at: the world scale of its "NPC" node holds the reference scale, the NPC and race
+		// heights and RaceMenu's height slider (a NiOverride transform on that node) together; GetBaseHeight misses the
+		// last one
+		float DrawnHeight(RE::Actor* a_actor)
+		{
+			auto* root = a_actor ? a_actor->Get3D(false) : nullptr;
+			auto* node = root ? root->GetObjectByName("NPC") : nullptr;
+			return node ? node->world.scale : (a_actor ? a_actor->GetBaseHeight() : 0.0f);
+		}
+
+		// Held where she is: sitting / lying in furniture, or in a restraint pose that is not standing or kneeling free on
+		// the floor (cross, pillory, wheel, post, cage, chains, hanging, hogtied, bed, chair, laying). A paired scene there
+		// would move her off the device.
+		bool FixedInPlace(RE::Actor* a_slave)
+		{
+			const auto* state = a_slave ? a_slave->AsActorState() : nullptr;
+			if (state && state->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) {
+				return true;
+			}
+			const auto* person = Registry::Find(a_slave);
+			if (!person || person->pose.empty() || !Registry::In(a_slave, "DOMActionTied")) {
+				return false;
+			}
+			for (const char* list : { "DOMTiedUpCross", "DOMTiedUpPillory", "DOMTiedUpWheel", "DOMTiedUpPost", "DOMTiedUpCaged", "DOMTiedUpChained",
+					 "DOMTiedUpHanging", "DOMTiedUpHogtied", "DOMTiedUpInBed", "DOMTiedUpOnChair", "DOMTiedUpLaying" }) {
+				if (InList(list, person->pose)) {
+					return true;
+				}
+			}
+			return false;
+		}
+
+		// The actor's capsule stops colliding with other characters (bhkCharacterController kNoCharacterCollisions, as
+		// OStim / SexLab do). TESObjectREFR::SetCollision only flags the form (kCollisionsDisabled) and leaves the capsule:
+		// proven 04.12 in Arcadia's Cauldron - the player set onto Arcadia's spot landed 24 units off and pushed her 88
+		// units away. True = the flag was set here (and is cleared again at the end).
+		bool Ghost(RE::Actor* a_actor, bool a_on)
+		{
+			auto* controller = a_actor ? a_actor->GetCharController() : nullptr;
+			if (!controller) {
+				return false;
+			}
+			using F = RE::CHARACTER_FLAGS;
+			if (!a_on) {
+				controller->flags.reset(F::kNoCharacterCollisions);
+				return false;
+			}
+			if (controller->flags.any(F::kNoCharacterCollisions)) {
+				return false;  // already off (someone else's scene): not ours to turn back on
+			}
+			controller->flags.set(F::kNoCharacterCollisions);
+			return true;
+		}
+
+		// --- the pin: the actors of a paired scene stay exactly where they were put ------------------------------------
+		// Ghost alone left the capsules to the physics and the clips' root motion to the movement step; Snap then pulled
+		// them back every tick, and the player shook through the whole choke (owner, 05.12). Pinned, an actor's character
+		// controller is detached for the scene (no physics), the engine's movement step is skipped for it (the clip's root
+		// motion does not carry it off) and its foot IK is off - the way SexLab P+ holds its scene actors. Main thread.
+		std::shared_mutex       g_pinLock;
+		std::vector<RE::FormID> g_pinned;
+
+		bool Pinned(RE::FormID a_id)
+		{
+			std::shared_lock lock(g_pinLock);
+			return std::ranges::find(g_pinned, a_id) != g_pinned.end();
+		}
+
+		// the call to the movement step inside the actor update (RELOCATION_ID 36359 / 37350, +0xF0 / +0xFB)
+		struct MovementHook
+		{
+			static void thunk(RE::Actor* a_actor, float a_delta)
+			{
+				if (a_actor && Pinned(a_actor->GetFormID())) {
+					return;
+				}
+				func(a_actor, a_delta);
+			}
+			static inline REL::Relocation<decltype(thunk)> func;
+		};
+
+		void Pin(RE::Actor* a_actor, bool a_on)
+		{
+			if (!a_actor) {
+				return;
+			}
+			const auto id = a_actor->GetFormID();
+			{
+				std::unique_lock lock(g_pinLock);
+				const auto       it = std::ranges::find(g_pinned, id);
+				if (a_on == (it != g_pinned.end())) {
+					return;
+				}
+				if (a_on) {
+					g_pinned.push_back(id);
+				} else {
+					g_pinned.erase(it);
+				}
+			}
+			if (a_on) {
+				a_actor->DetachCharController();
+			} else {
+				a_actor->MoveHavok(false);  // aligned and attached again, as on getting up
+			}
+			a_actor->SetGraphVariableBool("bHumanoidFootIKDisable", a_on);
 		}
 
 		float AngleAt(const std::vector<float>& a_angles, int a_scene)
@@ -163,10 +316,41 @@ namespace CoD::Animator
 					Lock(partner.get(), false);
 				}
 			}
-			logger::info("animator: scene {} ended", a_run.key);
+			if (slave && partner && a_run.doSlave && a_run.doPartner) {
+				Align::Stop(slave.get(), partner.get());  // the skeletons as they were (heel lift kept)
+			}
+			// EndDualAnimBothActors / ReleaseActor: collision back on, the player back under the player's control
+			Pin(slave.get(), false);  // nothing when it was not pinned
+			Pin(partner.get(), false);
+			if (slave && a_run.slaveGhost) {
+				Ghost(slave.get(), false);
+			}
+			if (partner && a_run.partnerGhost) {
+				Ghost(partner.get(), false);
+			}
+			if (a_run.playerAIDriven) {
+				RE::PlayerCharacter::GetSingleton()->SetAIDriven(false);
+			}
+			// ScaleActorBack 561. DoM bug, fixed: it set the scale to 1.0, so every slave lost her own size after a scene
+			if (slave && a_run.rescaled) {
+				slave->SetScale(a_run.slaveScale);
+			}
+			if (a_run.doSlave && a_run.doPartner) {
+				logger::info("animator: scene {} ended - both held on the slave's spot, at most {:.1f} unit(s) off", a_run.key, a_run.drift);
+			} else {
+				logger::info("animator: scene {} ended", a_run.key);
+			}
 		}
 
 		// PlayJSONAnimation 7400: one scene; false when the scene cannot run (the actors went away)
+		// Wait(DOM01.anim_speed_sec * timers[i]); DOM_MCM stores anim_speed_sec x 100
+		float SceneSeconds(const Entry& a_entry, int a_scene)
+		{
+			const float speed = static_cast<float>(Settings::Num("AnimSpeedSec")) / 100.0f;
+			const auto  i = static_cast<std::size_t>(a_scene);
+			return speed * (i < a_entry.timers.size() ? a_entry.timers[i] : 2.0f);
+		}
+
 		bool Step(Running& a_run)
 		{
 			auto slave = a_run.slave.get();
@@ -178,22 +362,20 @@ namespace CoD::Animator
 			const int   before = a_run.prev;
 			a_run.prev = i;
 			const auto& e = *a_run.entry;
+			// PlayDualAnim -> Snap before every scene: an actor that drifted off the spot (or turned) is put back
 			if (a_run.doSlave && static_cast<std::size_t>(i) < e.anims1.size()) {
-				if (before < 0 || AngleAt(e.angles1, i) != AngleAt(e.angles1, before)) {
-					Place(slave.get(), a_run.anchor, a_run.heading + AngleAt(e.angles1, i));
-				}
+				Snap(slave.get(), a_run.anchor, a_run.heading + AngleAt(e.angles1, i), before < 0);
 				Event(slave.get(), e.anims1[static_cast<std::size_t>(i)]);
 			}
 			if (a_run.doPartner && static_cast<std::size_t>(i) < e.anims2.size()) {
-				if (before < 0 || AngleAt(e.angles2, i) != AngleAt(e.angles2, before)) {
-					Place(partner.get(), a_run.anchor, a_run.heading + AngleAt(e.angles2, i));
-				}
+				Snap(partner.get(), a_run.anchor, a_run.heading + AngleAt(e.angles2, i), before < 0);
 				Event(partner.get(), e.anims2[static_cast<std::size_t>(i)]);
 			}
-			// Wait(DOM01.anim_speed_sec * timers[i]); DOM_MCM stores anim_speed_sec x 100
-			const float speed = static_cast<float>(Settings::Num("AnimSpeedSec")) / 100.0f;
-			const float timer = static_cast<std::size_t>(i) < e.timers.size() ? e.timers[static_cast<std::size_t>(i)] : 2.0f;
-			a_run.next = std::chrono::steady_clock::now() + std::chrono::milliseconds(static_cast<long long>(std::max(0.25f, speed * timer) * 1000.0f));
+			// heels and height: the touching points of this clip pair are matched on the live skeletons (Align.h)
+			if (a_run.doSlave && a_run.doPartner && static_cast<std::size_t>(i) < e.anims1.size() && static_cast<std::size_t>(i) < e.anims2.size()) {
+				Align::Begin(slave.get(), partner.get(), e.anims1[static_cast<std::size_t>(i)], e.anims2[static_cast<std::size_t>(i)], a_run.key);
+			}
+			a_run.next = std::chrono::steady_clock::now() + std::chrono::milliseconds(static_cast<long long>(std::max(0.25f, SceneSeconds(e, i) * a_run.scale) * 1000.0f));
 			return true;
 		}
 	}
@@ -231,6 +413,20 @@ namespace CoD::Animator
 			logger::info("animator: {} animation(s) read from Animations.json", g_entries.size());
 		} catch (const std::exception& e) {
 			logger::error("animator: Animations.json could not be read ({})", e.what());
+		}
+		Align::Install();
+		static bool hooked = false;
+		if (!hooked) {
+			hooked = true;
+			REL::Relocation<std::uintptr_t> target{ REL::RelocationID(36359, 37350), REL::VariantOffset(0xF0, 0xFB, 0xF0) };
+			// a call (E8) is expected there; SexLab P+ hooks the same call, write_call chains to whatever is there
+			if (*reinterpret_cast<const std::uint8_t*>(target.address()) == 0xE8) {
+				MovementHook::func = SKSE::GetTrampoline().write_call<5>(target.address(), MovementHook::thunk);
+				logger::info("animator: movement hook installed - the actors of a paired scene are pinned to their spot");
+			} else {
+				logger::warn("animator: no call at the movement step ({:02X}) - paired scene actors are only placed, not pinned",
+					*reinterpret_cast<const std::uint8_t*>(target.address()));
+			}
 		}
 	}
 
@@ -295,6 +491,24 @@ namespace CoD::Animator
 		return std::ranges::any_of(g_running, [&](const Running& r) { return r.slave == handle || r.partner == handle; });
 	}
 
+	bool ModestyCovers(RE::Actor* a_actor)
+	{
+		// Our own modesty set (OAR ChainsOfDominion_Modesty, Dynamic Modesty's clips carried over with the author's
+		// permission, tools/port_modesty.py) or Dynamic Feminine Female Modesty itself: neither has a plugin, the OAR
+		// folder in Data (through MO2's virtual file system) is the test
+		static const bool installed = [] {
+			const auto oar = std::filesystem::current_path() / L"Data" / L"meshes" / L"actors" / L"character" / L"animations" / L"OpenAnimationReplacer";
+			std::error_code ec;
+			const bool      ours = std::filesystem::exists(oar / L"ChainsOfDominion_Modesty" / L"config.json", ec);
+			const bool      theirs = std::filesystem::exists(oar / L"KP_nudeNPC" / L"config.json", ec);
+			logger::info("animator: modesty animations - ours {}, Dynamic Feminine Female Modesty {}{}", ours ? "found" : "MISSING", theirs ? "found" : "not found",
+				ours || theirs ? ": they cover naked slaves standing and walking, DoM's still cover pose is not played on them" : "");
+			return ours || theirs;
+		}();
+		const auto* base = a_actor ? a_actor->GetActorBase() : nullptr;
+		return installed && base && base->GetSex() == RE::SEX::kFemale && !a_actor->IsPlayerRef();
+	}
+
 	int SceneCount(std::string_view a_key)
 	{
 		const auto* e = EntryOf(a_key);
@@ -302,7 +516,8 @@ namespace CoD::Animator
 	}
 
 	// Play / PlayScenes: a_order empty = the first a_scenes scenes (-1 = all), else these scene indices in turn
-	static bool StartScene(RE::Actor* a_slave, RE::Actor* a_partner, std::string_view a_key, bool a_bounded, int a_scenes, std::vector<int> a_order)
+	static bool StartScene(RE::Actor* a_slave, RE::Actor* a_partner, std::string_view a_key, bool a_bounded, int a_scenes, std::vector<int> a_order,
+		float a_maxSeconds)
 	{
 		const auto* e = EntryOf(a_key);
 		if (!a_slave || !e || e->actors < 1 || (e->anims1.empty() && e->anims2.empty())) {
@@ -320,7 +535,10 @@ namespace CoD::Animator
 		run.key = std::string(a_key);
 		// CheckJSONActors 7276: a held slave animates only for a bound variant; an actor in a SexLab / OStim scene never
 		const bool held = Registry::In(a_slave, "DOMActionTied");
-		run.doSlave = !e->anims1.empty() && (!held || a_bounded) && !Registry::In(a_slave, "DOMAnimatingFaction");
+		// DoM bug, fixed: a bound variant animated a slave held in furniture too, which pulled her off the cross or out of
+		// the pillory; a slave fixed in place never takes part in a paired scene
+		const bool fixed = FixedInPlace(a_slave);
+		run.doSlave = !e->anims1.empty() && (!held || a_bounded) && !fixed && !Registry::In(a_slave, "DOMAnimatingFaction");
 		if (a_partner && a_partner->Is3DLoaded() && !e->anims2.empty()) {
 			const bool player = a_partner->IsPlayerRef();
 			run.doPartner = (!player || Settings::Bool("doPlayerAnim")) && !Registry::In(a_partner, "DOMActionTied") &&
@@ -328,6 +546,14 @@ namespace CoD::Animator
 			run.partner = a_partner->GetHandle();
 		}
 		if (!run.doSlave && !run.doPartner) {
+			return false;
+		}
+		// DoM bug, fixed (CheckJSONActors 7276): when the slave could not take part, the partner still played its half -
+		// the player kissed the air in front of a slave hanging on a cross (owner, 04.12). The two halves are one paired
+		// animation: without the slave nobody plays it (the act itself and what it does to her mind still happen)
+		if (!run.doSlave && run.doPartner && !e->anims1.empty()) {
+			logger::info("animator: scene {} on {:08X} not played - she cannot take part ({}), and half a paired scene is never played", a_key,
+				a_slave->GetFormID(), fixed ? "held in place" : held ? "tied, no bound variant" : "already animating");
 			return false;
 		}
 		run.anchor = a_slave->GetPosition();
@@ -345,6 +571,15 @@ namespace CoD::Animator
 			run.last = a_scenes < 0 ? scenes - 1 : std::min(scenes, a_scenes) - 1;
 		}
 		run.scene = 0;
+		if (a_maxSeconds > 0.0f) {
+			float total = 0.0f;
+			for (int k = 0; k <= run.last; ++k) {
+				total += SceneSeconds(*e, run.order.empty() ? k : run.order[static_cast<std::size_t>(k)]);
+			}
+			if (total > a_maxSeconds) {
+				run.scale = a_maxSeconds / total;
+			}
+		}
 		// StartDualAnim 800: calm, locked, the default state first
 		if (run.doSlave) {
 			run.slaveWasBlocked = Blocked(a_slave);
@@ -364,27 +599,55 @@ namespace CoD::Animator
 			Lock(a_partner, true);
 			Event(a_partner, "IdleForceDefaultState");
 		}
+		// StartDualAnim 800 / LockActors 760, lost in the port until 03.12: with both capsules on one spot the physics
+		// pushed the actors apart and the captor choked the victim from a distance (owner, Breezehome test). DoM turns
+		// the partner's collision off and hands the player to the AI while it animates.
+		if (run.doSlave && run.doPartner) {
+			run.slaveGhost = Ghost(a_slave, true);
+			run.partnerGhost = Ghost(a_partner, true);
+			Pin(a_slave, true);
+			Pin(a_partner, true);
+			// StartDualAnim -> ScaleActorToOther 551 (doRescale, on by default): a paired animation is made for two
+			// actors of one size, so the slave takes the partner's height for the scene. Ported 04.12 - until then it
+			// was skipped and a shorter or taller slave missed the partner's hands. DoM bug, fixed: it set the scale to
+			// partner / slave scale, which ignored the NPC and race heights
+			// Since 04.12 the heights (and the heels, which DoM never matched) are matched without rescaling when the
+			// touching-point table is there (Align.h); the rescale stays for a build without it
+			const float mine = DrawnHeight(a_slave);
+			const float theirs = DrawnHeight(a_partner);
+			if (!Align::Ready() && Settings::Bool("RescaleAnimToggle") && mine > 0.01f && theirs > 0.01f && std::fabs(mine - theirs) > 0.005f) {
+				run.slaveScale = static_cast<float>(a_slave->GetReferenceRuntimeData().refScale) / 100.0f;
+				run.rescaled = true;
+				a_slave->SetScale(run.slaveScale * theirs / mine);
+				logger::info("animator: {:08X} scaled to the partner's height for the scene ({:.3f} -> {:.3f})", a_slave->GetFormID(), mine, theirs);
+			}
+		}
+		if ((run.doSlave && a_slave->IsPlayerRef()) || (run.doPartner && a_partner->IsPlayerRef())) {
+			RE::PlayerCharacter::GetSingleton()->SetAIDriven(true);
+			run.playerAIDriven = true;
+		}
 		if (!Step(run)) {
 			End(run);
 			return false;
 		}
-		logger::info("animator: scene {} started on {:08X} ({} scene(s), slave {}, partner {})", run.key, a_slave->GetFormID(), run.last + 1,
-			run.doSlave ? "animated" : "still", run.doPartner ? "animated" : "none");
+		logger::info("animator: scene {} started on {:08X} ({} scene(s){}, slave {}, partner {})", run.key, a_slave->GetFormID(), run.last + 1,
+			run.scale < 1.0f ? std::format(", shortened to {:.1f} s", a_maxSeconds) : std::string(), run.doSlave ? "animated" : "still",
+			run.doPartner ? "animated" : "none");
 		g_running.push_back(std::move(run));
 		return true;
 	}
 
 	bool Play(RE::Actor* a_slave, RE::Actor* a_partner, std::string_view a_key, bool a_bounded, int a_scenes)
 	{
-		return StartScene(a_slave, a_partner, a_key, a_bounded, a_scenes, {});
+		return StartScene(a_slave, a_partner, a_key, a_bounded, a_scenes, {}, 0.0f);
 	}
 
-	bool PlayScenes(RE::Actor* a_slave, RE::Actor* a_partner, std::string_view a_key, bool a_bounded, std::vector<int> a_order)
+	bool PlayScenes(RE::Actor* a_slave, RE::Actor* a_partner, std::string_view a_key, bool a_bounded, std::vector<int> a_order, float a_maxSeconds)
 	{
 		if (a_order.empty()) {
 			return false;
 		}
-		return StartScene(a_slave, a_partner, a_key, a_bounded, -1, std::move(a_order));
+		return StartScene(a_slave, a_partner, a_key, a_bounded, -1, std::move(a_order), a_maxSeconds);
 	}
 	void Tick()
 	{
@@ -393,6 +656,22 @@ namespace CoD::Animator
 		}
 		const auto now = std::chrono::steady_clock::now();
 		for (auto it = g_running.begin(); it != g_running.end();) {
+			// a paired scene holds both actors on the slave's spot every tick (100 ms): the animations are made for one
+			// shared root, so the captor must stand exactly where the slave stands
+			if (it->doSlave && it->doPartner && it->prev >= 0) {
+				const auto& e = *it->entry;
+				auto        slave = it->slave.get();
+				auto        partner = it->partner.get();
+				if (now - it->start >= std::chrono::milliseconds(300)) {  // the first placement is a queued Papyrus call
+					for (auto* a : { slave.get(), partner.get() }) {
+						if (a) {
+							it->drift = std::max(it->drift, a->GetPosition().GetDistance(it->anchor));
+						}
+					}
+				}
+				Snap(slave.get(), it->anchor, it->heading + AngleAt(e.angles1, it->prev), false);
+				Snap(partner.get(), it->anchor, it->heading + AngleAt(e.angles2, it->prev), false);
+			}
 			if (now < it->next) {
 				++it;
 				continue;
@@ -413,6 +692,7 @@ namespace CoD::Animator
 
 	void OnGame()
 	{
+		Align::Reset();
 		for (auto& run : g_running) {
 			End(run);
 		}

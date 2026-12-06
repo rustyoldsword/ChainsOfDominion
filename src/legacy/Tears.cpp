@@ -15,6 +15,7 @@ namespace DOMFW::Tears
 			std::int32_t      level{ 0 };     // 1..3, DoM's tear levels
 			bool              mascara{ false };
 			Clock::time_point next{};         // next repeat
+			Clock::time_point shed{};         // next extra tear
 		};
 
 		std::mutex                                g_lock;
@@ -24,23 +25,44 @@ namespace DOMFW::Tears
 
 		float Uniform(float a_min, float a_max) { return std::uniform_real_distribution<float>(a_min, a_max)(g_rng); }
 
+		// The owner wants slaves to cry far harder (04.12): every level cries hard, the tears run without a break while the
+		// level holds (seconds 0 = until StopCrying), from all four streams, and extra tears are shed from both eyes on
+		// top of Lacrima's own rate (Lacrima.toml rate / drop are the player's settings for every crier; these stay ours)
 		float Intensity(std::int32_t a_level)
 		{
 			switch (a_level) {
-			case 1:  return 0.45f;
-			case 2:  return 0.7f;
-			default: return 0.95f;
+			case 1:  return 0.8f;
+			case 2:  return 0.95f;
+			default: return 1.0f;
 			}
 		}
 
-		Clock::time_point NextRepeat() { return Clock::now() + std::chrono::milliseconds(static_cast<int>(Uniform(90.0f, 240.0f) * 1000.0f)); }
+		// the crying is asked for again now and then: Lacrima forgets it on load and drops the oldest of more than six criers
+		Clock::time_point NextRepeat() { return Clock::now() + std::chrono::milliseconds(static_cast<int>(Uniform(20.0f, 40.0f) * 1000.0f)); }
+
+		Clock::time_point NextShed(std::int32_t a_level)
+		{
+			const float seconds = a_level >= 3 ? Uniform(2.0f, 3.0f) : a_level == 2 ? Uniform(3.0f, 5.0f) : Uniform(6.0f, 10.0f);
+			return Clock::now() + std::chrono::milliseconds(static_cast<int>(seconds * 1000.0f));
+		}
+
+		// Lacrima.ShedTear(akActor, aiEye): one more tear, 2 = both eyes
+		void Shed(RE::Actor* a_actor)
+		{
+			auto* vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
+			if (!vm || !a_actor) return;
+			RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> none;
+			RE::Actor*   actor = a_actor;
+			std::int32_t eyes = 2;
+			vm->DispatchStaticCall("Lacrima", "ShedTear", RE::MakeFunctionArguments(std::move(actor), std::move(eyes)), none);
+		}
 
 		// Lacrima.CryEx(akActor, afIntensity, afSeconds, aiStreams = 0, afMascara): main thread only
 		void Cry(RE::Actor* a_actor, float a_intensity, float a_seconds, bool a_mascara)
 		{
 			auto* vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
 			if (!vm || !a_actor) return;
-			std::int32_t streams = 0;                       // the player's setting
+			std::int32_t streams = 4;                       // every stream along the lid
 			float        mascara = a_mascara ? 0.7f : -1.0f;  // -1: the actor's / player's own setting
 			RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> none;
 			RE::Actor*   actor = a_actor;
@@ -79,9 +101,9 @@ namespace DOMFW::Tears
 			{
 				std::scoped_lock lock(g_lock);
 				if (level == 0) g_actors.erase(id);
-				else g_actors[id] = Entry{ level, a_mascara, NextRepeat() };
+				else g_actors[id] = Entry{ level, a_mascara, NextRepeat(), NextShed(level) };
 			}
-			const float seconds = Uniform(30.0f, 60.0f);
+			const float seconds = 0.0f;  // until the level drops to 0 (StopCrying)
 			SKSE::GetTaskInterface()->AddTask([id, level, a_mascara, a_burst, seconds] {
 				auto* actor = RE::TESForm::LookupByID<RE::Actor>(id);
 				if (!actor) return;
@@ -115,19 +137,30 @@ namespace DOMFW::Tears
 	{
 		if (!Available()) return;
 		std::vector<std::pair<RE::FormID, Entry>> due;
+		std::vector<RE::FormID>                   shed;
 		{
 			std::scoped_lock lock(g_lock);
 			const auto now = Clock::now();
 			for (auto& [id, entry] : g_actors) {
+				if (now >= entry.shed) {
+					entry.shed = NextShed(entry.level);
+					shed.push_back(id);
+				}
 				if (now < entry.next) continue;
 				entry.next = NextRepeat();
 				due.emplace_back(id, entry);
 			}
 		}
+		const auto ready = [](RE::Actor* a) { return a && !Forms::IsDeadState(a) && a->Is3DLoaded(); };
 		for (const auto& [id, entry] : due) {
 			auto* actor = RE::TESForm::LookupByID<RE::Actor>(id);
-			if (!actor || Forms::IsDeadState(actor) || !actor->Is3DLoaded() || InSexLabScene(actor)) continue;
-			Cry(actor, Intensity(entry.level) * 0.6f, Uniform(10.0f, 20.0f), entry.mascara);
+			if (!ready(actor) || InSexLabScene(actor)) continue;  // Lacrima SexLab drives her tears in a scene
+			Cry(actor, Intensity(entry.level), 0.0f, entry.mascara);
+		}
+		for (const auto id : shed) {
+			if (auto* actor = RE::TESForm::LookupByID<RE::Actor>(id); ready(actor)) {
+				Shed(actor);
+			}
 		}
 	}
 

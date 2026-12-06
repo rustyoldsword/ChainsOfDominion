@@ -11,6 +11,7 @@
 #include "CoreLib.h"
 #include "CorePlayer.h"
 #include "DataFixes.h"
+#include "QuestLines.h"
 #include "Devices.h"
 #include "Diary.h"
 #include "Forms.h"
@@ -124,6 +125,7 @@ namespace
 		}
 		CoD::Settings::ApplyGlobals();
 		CoD::Capture::OnGame();
+		CoD::QuestLines::OnGame();
 		CoD::Captivity::OnGame();
 		CoD::Devices::OnGame();
 		CoD::Pah::OnGame();
@@ -182,6 +184,7 @@ namespace
 			CoD::Knockout::Probe();
 			CoD::Struggle::Probe();
 			CoD::DataFixes::Install();
+			CoD::QuestLines::Install();
 			CoD::Captivity::Install();
 			CoD::Devices::Install();
 			CoD::Pah::Install();
@@ -255,6 +258,7 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 	logger::info("{} {} is loading", plugin->GetName(), plugin->GetVersion().string());
 
 	SKSE::Init(a_skse, false);
+	SKSE::AllocTrampoline(64);  // Animator: the movement hook that keeps the actors of a paired scene where they were put
 
 	if (!SKSE::GetMessagingInterface()->RegisterListener(OnMessage)) {
 		SKSE::stl::report_and_fail("Unable to register the SKSE message listener.");

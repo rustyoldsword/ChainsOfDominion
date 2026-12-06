@@ -13,6 +13,7 @@
 #include "Pah.h"
 #include "Personality.h"
 #include "Registry.h"
+#include "Rest.h"
 #include "Settings.h"
 #include "Sex.h"
 #include "Shim.h"
@@ -3469,6 +3470,31 @@ namespace CoD::CoreKeys
 			return data && (data->LookupModByName("Leash.esm") || data->LookupModByName("Leash.esp"));
 		}
 
+		// one choice of the leash wheel (K 4831): 0 my leash, 1 neck chain, 2 neck rope, 3 neck runic, 4 body rope, 5 leash
+		// to another actor (the slave selection), 6 tie to the spot (the placement wheel), 7 unleash
+		void LeashChoice(RE::Actor* t, int itype)
+		{
+			if (!t || itype < 0) {
+				return;
+			}
+			if (itype == 6) {
+				Wheel p;
+				for (int i = 0; const char* n : { "Left ", "Back ", "Front ", "Floor ", "Right " }) {
+					Set(p, i++, n);
+				}
+				Show("DOMSlaveLeashPlacementMessage", p, For(t, [](RE::Actor* x, int imenu) { DoLeash(x, imenu >= 0 ? 10 + imenu : 6, nullptr); }));
+				return;
+			}
+			if (itype == 5 && HasAlias(t)) {  // leash to another actor
+				SelectMenu(t, { t }, true, nullptr, For(t, [](RE::Actor* x, int i) {
+					auto* holder = SelectedAt(i);
+					DoLeash(x, 5, holder);
+				}));
+				return;
+			}
+			DoLeash(t, itype, nullptr);
+		}
+
 		void LeashMenu(RE::Actor* a)  // K 4831 / 6913 / 6957
 		{
 			if (!a) {
@@ -3478,27 +3504,7 @@ namespace CoD::CoreKeys
 			for (int i = 0; const char* t : { "My Leash ", "Neck chain ", "Neck rope ", "Neck runic ", "Body rope ", "Leash To ", "Tie To ", "Unleash " }) {
 				Set(w, i++, t);
 			}
-			Show("DOMSlaveLeashMessage", w, For(a, [](RE::Actor* t, int itype) {
-				if (itype < 0) {
-					return;
-				}
-				if (itype == 6) {
-					Wheel p;
-					for (int i = 0; const char* n : { "Left ", "Back ", "Front ", "Floor ", "Right " }) {
-						Set(p, i++, n);
-					}
-					Show("DOMSlaveLeashPlacementMessage", p, For(t, [](RE::Actor* x, int imenu) { DoLeash(x, imenu >= 0 ? 10 + imenu : 6, nullptr); }));
-					return;
-				}
-				if (itype == 5 && HasAlias(t)) {  // leash to another actor
-					SelectMenu(t, { t }, true, nullptr, For(t, [](RE::Actor* x, int i) {
-						auto* holder = SelectedAt(i);
-						DoLeash(x, 5, holder);
-					}));
-					return;
-				}
-				DoLeash(t, itype, nullptr);
-			}));
+			Show("DOMSlaveLeashMessage", w, For(a, [](RE::Actor* t, int itype) { LeashChoice(t, itype); }));
 		}
 
 		// K 4859 DOMDoAttachLeash: the leash collar (DOM_ZAZ.GetLeashCollarByType), then LeashFramework
@@ -3607,6 +3613,32 @@ namespace CoD::CoreKeys
 			}
 		}
 
+		// DoM bug, fixed (K 5006): the unleash only cut the Leash Framework line; the leash collar DoM equips with it (the
+		// rope or chain model: DOMLeash*, or Leash.esm's own pieces) stayed on the slave (owner, 05.12). Every leash piece
+		// she wears or carries goes with the leash - taken off and removed
+		void RemoveLeashItems(RE::Actor* a)
+		{
+			static constexpr std::array<std::string_view, 4> kOwn{ "DOMLeashNeckChain", "DOMLeashNeckRope", "DOMLeashNeckRunic", "DOMLeashBodyRope" };
+			const auto leashKeyword = [](RE::TESForm* a_form) {
+				auto* keywords = a_form ? a_form->As<RE::BGSKeywordForm>() : nullptr;
+				for (std::uint32_t i = 0; keywords && i < keywords->numKeywords; ++i) {
+					const auto* kw = keywords->keywords[i];
+					const std::string_view id = kw ? kw->GetFormEditorID() : "";
+					if (_stricmp(std::string(id).c_str(), "lf_leash") == 0 || _stricmp(std::string(id).c_str(), "DOMWornLeash") == 0) {
+						return true;
+					}
+				}
+				return false;
+			};
+			for (const auto& [object, data] : a->GetInventory([](RE::TESBoundObject& a_obj) { return a_obj.IsArmor(); })) {
+				if (!leashKeyword(object) && std::ranges::find(kOwn, Forms::NameOf(object)) == kOwn.end()) {
+					continue;
+				}
+				a->RemoveItem(object, data.first, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+				logger::info("keys: leash piece {:08X} ({}) removed from {} {:08X}", object->GetFormID(), object->GetName(), Name(a), a->GetFormID());
+			}
+		}
+
 		void Unleash(RE::Actor* a)  // K 5006 DOMDoUnleash
 		{
 			if (!a || !HasLeash()) {
@@ -3620,6 +3652,8 @@ namespace CoD::CoreKeys
 					if (!t) {
 						return;
 					}
+					// a leash piece left over from before (the line already cut) goes too
+					RemoveLeashItems(t);
 					if (leashed) {
 						Vm::CallStatic("LeashFramework", "UnleashAll", Vm::Callback{}, t);
 						Registry::Remove(t, "DOMIsLeashed");
@@ -3907,6 +3941,10 @@ namespace CoD::CoreKeys
 				if (In(a, "DOMActionPunishing")) {
 					return;  // IsInTraining
 				}
+				// one sack module for captives (ActorSack): it keeps the stored behaviour and the slave's own bag reference,
+				// so the panel, the keys and the dialogue all take her out the same way
+				Sack::PutIn(a, a_other ? a_other : Player(), a_inPlace, a_alert);
+				return;
 			} else if ((a_alert || a_inPlace) && !IsASlave(a) && RescuedByWitness(a, Toggle("AlarmToggleWitness3"))) {
 				return;
 			}
@@ -3970,6 +4008,13 @@ namespace CoD::CoreKeys
 			if (!a_sack || !IsSack(a_sack)) {
 				// DoM looked for a sack in the abuser's inventory and gave up there (K 11183-11190): the same
 				Hud("Drop the sack before opening it");
+				return;
+			}
+			if (auto* held = Sack::VictimOf(a_sack); held && HasAlias(held)) {
+				// a captive's sack is the sack module's (ActorSack): it gives back the behaviour the sack stored, or ties
+				// her, and ends wait_in_bag. This path only called EnterTieup, which wait_in_bag refuses - out of the sack
+				// she still counted as bagged (01.12, Arcadia: "bagged -> wait" only after a later order)
+				Sack::TakeOut(a_abuser, a_sack, a_tieup, a_animAbuser);
 				return;
 			}
 			const auto sackId = a_sack->GetFormID();
@@ -4648,6 +4693,13 @@ namespace CoD::CoreKeys
 	void MenuInspect(RE::Actor* a) { InspectMenu(a); }
 	void MenuAttention(RE::Actor* a) { AttentionMenu(a); }
 	void MenuDrink(RE::Actor* a) { DrinkMenu(a); }
+	bool LeashFramework() { return HasLeash(); }
+	void Leash(RE::Actor* a, int a_type)
+	{
+		if (a && HasLeash()) {
+			LeashChoice(a, a_type);
+		}
+	}
 	void MenuBathing(RE::Actor* a) { BathingMenu(a); }
 	void MenuSex(RE::Actor* a)
 	{

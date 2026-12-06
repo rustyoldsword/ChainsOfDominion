@@ -76,7 +76,13 @@ namespace CoD::Rest::Detail
 			const auto* vs = a_victim->AsActorState();
 			const bool  asleep = vs && vs->GetSitSleepState() == RE::SIT_SLEEP_STATE::kIsSleeping;
 			const char* key = a_kind == 2 ? "DOMCaptureFloor" : asleep ? "DOMCaptureSleeping" : a_kind == 0 ? "DOMCaptureStandingBack" : "DOMCaptureStandingFront";
-			if (Settings::Bool("DualAnimToggle") && Animator::Play(a_victim, a_abductor, key, true, 1)) {
+			// PlayJSONAnimations(1) is "from scene 1 to the last" (istart = 1), not "one scene" - the port played scene 0
+			// only (fixed 01.12)
+			std::vector<int> scenes;
+			for (int i = 1; i < Animator::SceneCount(key); ++i) {
+				scenes.push_back(i);
+			}
+			if (Settings::Bool("DualAnimToggle") && Animator::PlayScenes(a_victim, a_abductor, key, true, scenes)) {
 				return;
 			}
 			if (auto* idle = Forms::PropAs<RE::TESIdleForm>("DOM_Keys", a_kind == 0 ? "pa_DOMSleeper" : "pa_DOMOverwhelm")) {

@@ -1050,6 +1050,13 @@ namespace CoD::Mind
 		if (!aa_canIdle() || !IsShamable() || !akRef) {
 			return false;
 		}
+		// DoM's cover poses are fixed full-body idles: a slave who then follows the player slid along with her legs still
+		// (owner, 04.12). With Dynamic Feminine Female Modesty a woman is covered by that mod, standing and walking: her
+		// own idle is cleared so its animations play
+		if (Animator::ModestyCovers(akRef)) {
+			aa_IdleEvent("IdleForceDefaultState");
+			return true;
+		}
 		const bool male = (actorSex % 2) == 0;
 		const auto pose = Animator::PoseFromList(male ? "DOMIdleMaleCovering" : "DOMIdleFemaleCovering", GetPersonalityIndex(), male ? "DOMZaZCoverSelfM" : "DOMZaZCoverSelfF");
 		aa_IdleEvent(pose);
@@ -1093,6 +1100,13 @@ namespace CoD::Mind
 	{
 		if (!aa_canIdle() || !IsShamable() || !akRef) {
 			return false;
+		}
+		// DoM's shamed list is its cover list again (DOMZaZAPCSHF A1/A2/E3, DOMZaZCoverSelfF): the same still full-body idles
+		// that slid a following slave along with her legs frozen (owner, 05.12, Arcadia). Covered by Dynamic Feminine Female
+		// Modesty exactly as aa_Anim_CoverSelf
+		if (Animator::ModestyCovers(akRef)) {
+			aa_IdleEvent("IdleForceDefaultState");
+			return true;
 		}
 		const bool male = (actorSex % 2) == 0;
 		aa_IdleEvent(Animator::PoseFromList(male ? "DOMIdleMaleShamed" : "DOMIdleFemaleShamed", GetPersonalityIndex(), male ? "DOMZaZCoverSelfM" : "DOMZaZCoverSelfF"));

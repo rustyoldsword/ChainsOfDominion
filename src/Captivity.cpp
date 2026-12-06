@@ -9,6 +9,7 @@
 #include "Knockout.h"
 #include "Mind.h"
 #include "Personality.h"
+#include "QuestLines.h"
 #include "Rest.h"
 #include "Settings.h"
 #include "WaitArea.h"
@@ -27,6 +28,9 @@ namespace CoD::Captivity
 
 		constexpr const char* kManager = "dom_slavemanager";
 		constexpr const char* kTiedPose = "DOMZapWriPose06";  // DOMTiedUpKneeling, the script's own default (4.2)
+		// a sequence (FNIS "s"): the start event falls and the loop after it holds by itself, so it is sent once - sent
+		// again she would stand up and fall all over again
+		constexpr const char* kCollapsePose = "BaboFaintFStart";
 
 		std::unordered_set<RE::FormID> g_loaded;  // captives whose 3D was loaded at the last tick
 		Extension                      g_ext;     // ActorAlias: the DoM states this file does not own
@@ -306,8 +310,15 @@ namespace CoD::Captivity
 			switch (a_how) {
 			case Capture::How::Unconscious:
 				return "DOMBaboFaintF_S";  // Animations.json DOMCaptureFloor, last stage
+			// Capture::How::Asleep: the sleeper is woken and stands before it is enslaved (owner's rule 28.11), so it
+			// cowers like any other new captive instead of DoM's DOMZapBedTied (DOMCaptureSleeping)
+			case Capture::How::FromBehind:
 			case Capture::How::Asleep:
-				return "DOMZapBedTied";  // DOMCaptureSleeping
+				// choked from behind standing (Babo's choke hug, Capture.cpp), she collapses: the old pose was the victim's
+				// half of DoM's choke on the floor, played with no fall to it, and in the game she stayed on her feet
+				// (owner, 05.12). Babo's faint (Baka Motion Data Pack): standing to slumped on the floor in 1.6 s, then
+				// its own loop holds her there
+				return kCollapsePose;
 			default:
 				return "DOMBabo_ChokeRape03_A1_S2";  // DOMCaptureStandingFront / Back
 			}
@@ -518,6 +529,11 @@ namespace CoD::Captivity
 		}
 		person.homeQuests = HomeQuests(a_actor);
 		LeaveHomeScene(a_actor, person.homeQuests);
+		// out of every other mod's quest roles: the slave is only ours now (owner's rule 28.11; QuestLines.h)
+		person.roles.clear();
+		for (const auto& role : QuestLines::Leave(a_actor)) {
+			person.roles.emplace_back(role.quest, role.alias);
+		}
 
 		// the personality (traits, origin, virginity) is read or generated BEFORE the vanilla job / enemy factions are
 		// removed below: DOM_Core.CloneOrNot reads the five origin indices first, and the generator reads them too
@@ -784,6 +800,15 @@ namespace CoD::Captivity
 				vm->DispatchMethodCall(AliasHandle(alias), "DOM_Actor", "Clear", RE::MakeFunctionArguments(), none);
 			}
 		}
+		if (!dead && !person->roles.empty()) {
+			// back into the quest roles it held before (after the slot alias is cleared above)
+			std::vector<QuestLines::Role> roles;
+			for (const auto& [quest, alias] : person->roles) {
+				roles.push_back({ quest, alias });
+			}
+			QuestLines::Return(a_actor, roles);
+		}
+		person->roles.clear();
 		const float held = Registry::DaysPassed() - person->capturedDay;
 		person->flags &= ~static_cast<std::uint32_t>(Registry::kCaptive);
 		person->behaviour = Behaviour::None;
@@ -857,7 +882,7 @@ namespace CoD::Captivity
 					Hold(actor, person->pose);
 				}
 				actor->EvaluatePackage();
-			} else if (person->behaviour == Behaviour::Fleeing && !InDialogue(actor)) {
+			} else if (person->behaviour == Behaviour::Fleeing && !InDialogue(actor) && person->pose != kCollapsePose) {
 				static int beat = 0;
 				if (++beat % 3 == 0) {
 					Anim(actor, person->pose);  // DoM re-sends the capture pose on every update (2.9)

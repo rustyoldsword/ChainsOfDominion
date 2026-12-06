@@ -1,0 +1,8 @@
+<fomod>
+	<Name>DOM Chains of Dominion</Name>
+	<Version>0.9.0</Version>
+	<Description>Diary of Mine 8.5.6f running on one native SKSE plugin instead of its Papyrus scripts. Includes Diary of Mine 8.5.6f. Beta. New game only.</Description>
+	<Groups>
+		<element>Gameplay</element>
+	</Groups>
+</fomod>

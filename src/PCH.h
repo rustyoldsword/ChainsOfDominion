@@ -44,11 +44,11 @@ namespace CoD
 		return std::filesystem::current_path() / L"Data" / L"SKSE" / L"Plugins" / L"ChainsOfDominion" / std::filesystem::path(a_name);
 	}
 
-	// a line in the top-left corner of the HUD (Papyrus Debug.Notification)
-	inline void Notify(const std::string& a_text)
-	{
-		RE::SendHUDMessage::ShowHUDMessage(a_text.c_str());
-	}
+	// a message line for the player: Vitals HUD's message panel (shared with SL Survival) when it is shown, else the
+	// top-left corner of the HUD (Papyrus Debug.Notification). Hud.cpp
+	void Notify(const std::string& a_text);
+	// a Yes / No message box; a_yes or a_no runs on the main thread when the player answers. false = not shown.
+	bool Confirm(const std::string& a_text, std::function<void()> a_yes, std::function<void()> a_no = {});
 
 	// the actor the player is talking to right now
 	inline bool InDialogue(RE::Actor* a_actor)

@@ -1,5 +1,6 @@
 #include "Capture.h"
 
+#include "Animator.h"
 #include "Captivity.h"
 #include "Forms.h"
 #include "Input.h"
@@ -8,6 +9,7 @@
 #include "Settings.h"
 #include "Shim.h"
 #include "Struggle.h"
+#include "Util.h"
 #include "Vm.h"
 #include "legacy/Pump.h"
 #include "legacy/SceneGuard.h"
@@ -397,7 +399,134 @@ namespace CoD::Capture
 		return {};
 	}
 
-	bool Try(RE::Actor* a_target)
+	namespace
+	{
+		// DOM_Keys.SendCaptureAnimationEvent 10948 -> DOM_Actor.Anim_Abduction{Back,Front,Floor} 7745-7789: the paired
+		// capture scene of DoM (the victim plays animations1, the player animations2), scenes 1..last (PlayJSONAnimations(1));
+		// without dual animations the paired idle. True = a scene runs (Animator::Busy tells when it is over).
+		bool PlayCaptureScene(RE::Actor* a_victim, How a_how)
+		{
+			auto*       player = RE::PlayerCharacter::GetSingleton();
+			const bool  back = a_how == How::FromBehind || a_how == How::Asleep;  // DoM: a sleeper is taken "from behind"
+			const char* key = a_how == How::Unconscious ? "DOMCaptureFloor" : back ? "DOMPunishBackChoke" : "DOMCaptureStandingFront";
+			std::vector<int> scenes;
+			if (back) {
+				// Not DoM's DOMCaptureStandingBack: its scenes 1..2 (Babo ChokeRape03) lay the victim on the floor (pelvis
+				// 12 units up all through, worked out from the clips 02.12) - the owner wants a standing choke from behind.
+				// Babo's choke hug (SLHH_ChokeHug, in DoM's behaviour file): both stand, the captor 18 units behind with an
+				// arm round the neck; S01 the grab, S02 the hold - scenes 2 and 3 of DoM's DOMPunishBackChoke.
+				scenes = { 2, 3 };
+			} else {
+				for (int i = 1; i < Animator::SceneCount(key); ++i) {
+					scenes.push_back(i);
+				}
+			}
+			// DoM's timers make it 4-8 s; the owner wants 3-4 s at most (02.12)
+			if (Animator::PlayScenes(a_victim, player, key, true, scenes, 3.5f)) {
+				return true;
+			}
+			if (auto* idle = Forms::PropAs<RE::TESIdleForm>("DOM_Keys", back ? "pa_DOMSleeper" : "pa_DOMOverwhelm")) {
+				Vm::CallNative(a_victim, "PlayIdleWithTarget", Vm::Callback{}, idle, static_cast<RE::TESObjectREFR*>(player));
+			}
+			logger::info("capture: {:08X} no capture scene '{}' (dual animations off or nobody can animate) - paired idle", a_victim->GetFormID(), key);
+			return false;
+		}
+
+		// Out of a chair, bed, bench or lean marker at once - the full exit SexLab P+ sends before a scene (ThreadAnimation
+		// TryStartAnimations): combat, dialogue and casting stopped, the furniture let go, every exit and default-state event,
+		// the package evaluated again. a_move also puts the actor onto its own spot (a plain move drops the furniture).
+		void LeaveFurniture(RE::Actor* a_actor, bool a_move)
+		{
+			a_actor->StopCombat();
+			a_actor->EndDialogue();
+			a_actor->InterruptCast(false);
+			a_actor->StopInteractingQuick(true);
+			for (const char* event : { "IdleFurnitureExit", "AnimObjectUnequip", "IdleStop", "IdleForceDefaultState" }) {
+				a_actor->NotifyAnimationGraph(RE::BSFixedString(event));
+			}
+			if (a_move) {
+				a_actor->SetPosition(a_actor->GetPosition(), true);
+			}
+			a_actor->EvaluatePackage();
+		}
+
+		// Every capture without a struggle (DOMActorAbduction 10601): the victim gets up if it sits or sleeps, the capture
+		// scene plays, and only then is it bound. Before, the key bound it in the same frame - no animation at all, a
+		// sitting victim stayed on its chair (owner, 01.12). A sleeper is woken first: asleep, the new slave counts as
+		// passed out and the mind refuses every behaviour - it stayed in bed with no behaviour (proved 28.11, Spirit of a
+		// Warrior: "none -> fleeing refused (captured)").
+		void AnimateThenFinish(RE::FormID a_target, How a_how)
+		{
+			struct Stage
+			{
+				bool  scene{ false };   // getting up first, then the scene
+				bool  played{ false };  // the paired scene runs (else a fixed wait for the paired idle)
+				bool  forced{ false };  // the furniture exit was sent
+				bool  moved{ false };   // and then the move onto its own spot
+				float left{ 5.0f };
+			};
+			auto stage = std::make_shared<Stage>();
+			if (auto* target = RE::TESForm::LookupByID<RE::Actor>(a_target)) {
+				if (const auto* state = target->AsActorState(); state && state->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) {
+					Util::StandUpActorFast(target);  // ExitBed / ExitChairFront (DOMInteractionPerk.DOMWakeUp)
+				}
+			}
+			DOMFW::RunEvery(std::chrono::milliseconds(250), [a_target, a_how, stage] {
+				auto* target = RE::TESForm::LookupByID<RE::Actor>(a_target);
+				if (!target || Forms::IsDeadState(target)) {
+					Finish(a_target);  // reports the death
+					return false;
+				}
+				stage->left -= 0.25f;
+				if (!stage->scene) {
+					const auto* state = target->AsActorState();
+					const bool  up = state && state->GetSitSleepState() == RE::SIT_SLEEP_STATE::kNormal;
+					// ExitChairFront / ExitBed are not taken by every furniture (02.12: Arcadia "still not up after 5 s",
+					// the standing choke then played on a seated victim): after 2 s the furniture is left at once, as
+					// Knockout Extensions does
+					if (!up && !stage->forced && stage->left <= 4.0f) {
+						stage->forced = true;
+						logger::info("capture: {:08X} did not get up (sit/sleep state {}) - leaving the furniture at once", a_target,
+							state ? static_cast<int>(std::to_underlying(state->GetSitSleepState())) : -1);
+						LeaveFurniture(target, false);
+					}
+					// Arcadia at her counter (05.12) stayed leaning through StopInteractingQuick and IdleForceDefaultState
+					// while a spawned bandit left the same counter at once: her own package sits her back down. Last step:
+					// placed onto her own spot, which drops the furniture the AI holds her in
+					if (!up && !stage->moved && stage->left <= 2.5f) {
+						stage->moved = true;
+						logger::info("capture: {:08X} still in the furniture (sit/sleep state {}) - placed onto her own spot", a_target,
+							state ? static_cast<int>(std::to_underlying(state->GetSitSleepState())) : -1);
+						LeaveFurniture(target, true);
+					}
+					if (!up && stage->left > 0.0f) {
+						return true;
+					}
+					if (!up) {
+						logger::info("capture: {:08X} still not up after 5 s (sit/sleep state {})", a_target,
+							state ? static_cast<int>(std::to_underlying(state->GetSitSleepState())) : -1);
+					}
+					stage->scene = true;
+					stage->played = PlayCaptureScene(target, a_how);
+					stage->left = stage->played ? 30.0f : 2.0f;  // the scene ends itself; 30 s is only a safety
+					return true;
+				}
+				if (stage->left > 0.0f && (!stage->played || Animator::Busy(target))) {
+					return true;
+				}
+				Finish(a_target);
+				return false;
+			});
+		}
+
+		bool Begin(RE::Actor* a_target, bool a_sleepConfirmed);
+	}
+
+	bool Try(RE::Actor* a_target) { return Begin(a_target, false); }
+
+	namespace
+	{
+	bool Begin(RE::Actor* a_target, bool a_sleepConfirmed)
 	{
 		if (InProgress() || Struggle::Running()) {
 			return false;
@@ -439,6 +568,34 @@ namespace CoD::Capture
 			}
 		}
 		const auto id = a_target->GetFormID();
+		if (*how == How::Asleep && !a_sleepConfirmed) {
+			// the owner's rule (28.11): a sleeper is never taken by one key press - the player is asked first
+			static std::atomic_bool asking{ false };
+			if (asking.exchange(true)) {
+				return false;  // the question is already open
+			}
+			const std::string name = a_target->GetDisplayFullName();
+			const bool        asked = Confirm(
+                name + " is asleep.\nEnslave " + name + " now?",
+                [id] {
+                    asking = false;
+                    if (auto* target = RE::TESForm::LookupByID<RE::Actor>(id)) {
+                        Begin(target, true);
+                    }
+                },
+                [id, name] {
+                    asking = false;
+                    logger::info("capture: {} {:08X} left asleep (the player said no)", name, id);
+                    if (g_outcomeListener) {
+                        g_outcomeListener(RE::TESForm::LookupByID<RE::Actor>(id), false, "not confirmed");
+                    }
+                });
+			if (!asked) {
+				asking = false;
+			}
+			logger::info("capture: {} {:08X} is asleep - {}", name, id, asked ? "asking the player first" : "the question could not be shown, not taken");
+			return asked;
+		}
 		{
 			std::scoped_lock lock(g_lock);
 			g_attempt = Attempt{ id, *how, Clock::now() };
@@ -459,7 +616,8 @@ namespace CoD::Capture
 			if (!mine) {
 				return false;
 			}
-			if (*left <= 0.0f && !Struggle::Running()) {
+			// held through the struggle and the capture scene (that one ends itself, 30 s at most: AnimateThenFinish)
+			if (*left <= 0.0f && !Struggle::Running() && !Animator::Busy(RE::PlayerCharacter::GetSingleton())) {
 				HoldControls(false);  // never leave the player frozen
 				return false;
 			}
@@ -490,8 +648,9 @@ namespace CoD::Capture
 		static constexpr const char* lines[] = { "You quietly check your fallen prey ", "You surprise your prey in its sleep: ", "You sneak behind ",
 			"Trustfully in your hands: ", "Wounded and unaware of your attack: ", "You manage to overwhelm " };
 		Notify(std::string(lines[static_cast<std::size_t>(*how)]) + a_target->GetDisplayFullName());
-		Finish(id);
+		AnimateThenFinish(id, *how);
 		return true;
+	}
 	}
 
 	Outlook Peek(RE::Actor* a_target)
