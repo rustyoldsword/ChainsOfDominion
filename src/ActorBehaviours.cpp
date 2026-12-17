@@ -43,10 +43,6 @@ namespace CoD::ActorAlias
 			}
 		}
 
-		bool CanAnimate(RE::Actor* a_actor)  // A 149
-		{
-			return a_actor && a_actor->Is3DLoaded() && !Registry::In(a_actor, "DOMAnimatingFaction") && !a_actor->IsOnMount() && !Animator::Busy(a_actor);
-		}
 
 		void LookAt(RE::Actor* a_actor, RE::TESObjectREFR* a_ref)
 		{
@@ -303,7 +299,7 @@ namespace CoD::ActorAlias
 		// one tick of the work state (A 21982-22105); on duty the same loop runs at the post (fixed: see on_duty_work)
 		void WorkTick(RE::Actor* a_actor, Slave& a_slave)
 		{
-			if (Registry::In(a_actor, "DOMAnimatingFaction") || InDialogue(a_actor) || Animator::Busy(a_actor)) {
+			if (ActorAlias::SceneBusy(a_actor) || InDialogue(a_actor)) {
 				return;
 			}
 			auto*     m = MindOf(a_actor);
@@ -507,7 +503,7 @@ namespace CoD::ActorAlias
 		// one tick of clean_house / on_duty_clean (A 21383 / 18925)
 		void CleanTick(RE::Actor* a_actor, Slave& a_slave)
 		{
-			if (Registry::In(a_actor, "DOMAnimatingFaction") || InDialogue(a_actor) || Animator::Busy(a_actor)) {
+			if (ActorAlias::SceneBusy(a_actor) || InDialogue(a_actor)) {
 				return;
 			}
 			auto* m = MindOf(a_actor);
@@ -1206,7 +1202,7 @@ namespace CoD::ActorAlias
 		case State::Masturbate:
 		case State::JailRestrained:
 			// A 19620: the marker pulls her back only with DOM01.poseMoveToggle (off by default)
-			if (Toggle("PoseMoveToggle") && !InDialogue(a_actor) && !Registry::In(a_actor, "DOMAnimatingFaction")) {
+			if (Toggle("PoseMoveToggle") && !InDialogue(a_actor) && !ActorAlias::SceneBusy(a_actor)) {
 				if (auto* marker = Ref(s.poseMarker)) {
 					a_actor->MoveTo(marker);
 				}
@@ -1226,7 +1222,7 @@ namespace CoD::ActorAlias
 				EnterWait(a_actor);
 				return;
 			}
-			if (Registry::In(a_actor, "DOMAnimatingFaction") || InDialogue(a_actor)) {
+			if (ActorAlias::SceneBusy(a_actor) || InDialogue(a_actor)) {
 				return;
 			}
 			RE::Actor* next = NextTraineeForPunishment(a_actor);  // A 22287 GetNextTraineeForPunishment (ActorTraining.cpp)
@@ -1445,7 +1441,7 @@ namespace CoD::ActorAlias
 			break;
 		case State::JailTravel:  // A 21800
 		{
-			if (Registry::In(a_actor, "DOMAnimatingFaction") || InDialogue(a_actor)) {
+			if (ActorAlias::SceneBusy(a_actor) || InDialogue(a_actor)) {
 				break;
 			}
 			auto* jail = Ref(s.workplace);
@@ -1814,6 +1810,38 @@ namespace CoD::ActorAlias
 		}
 
 		RE::FormID g_actorToJoin{ 0 };  // DOM_Core.SetActorToJoin / GetActorToJoin (C 10917): the trainer being loaded
+
+		// C 10251 SetActorToJoin / 10270 ResetDOMActorToJoin: the slaver being loaded is in DOMSlaverLoadSlave and the
+		// DOM_SlaverLoadSlave global is 1 - the "Report to your new trainer!" dialogue reads both. The port kept only the
+		// id, so that dialogue never showed (16.12).
+		void SetSlaverLoadGlobal(float a_value)
+		{
+			if (auto* g = Forms::Get<RE::TESGlobal>("DOM_SlaverLoadSlave")) {
+				g->value = a_value;
+			}
+		}
+
+		void SetActorToJoin(RE::Actor* a_slaver)
+		{
+			if (auto* old = ActorOf(g_actorToJoin)) {
+				Registry::Remove(old, "DOMSlaverLoadSlave");
+			}
+			g_actorToJoin = a_slaver ? a_slaver->GetFormID() : 0;
+			if (a_slaver) {
+				Registry::SetRank(a_slaver, "DOMSlaverLoadSlave", 1);
+				SetSlaverLoadGlobal(1.0f);
+			}
+		}
+
+		void ResetActorToJoin(RE::Actor* a_actor)
+		{
+			if (!a_actor || a_actor->GetFormID() != g_actorToJoin) {
+				return;
+			}
+			Registry::Remove(a_actor, "DOMSlaverLoadSlave");
+			g_actorToJoin = 0;
+			SetSlaverLoadGlobal(0.0f);
+		}
 
 		void RemoveTrainer(RE::Actor* a_actor)  // A 11074
 		{
@@ -2364,7 +2392,7 @@ namespace CoD::ActorAlias
 		A("PromoteToSlaveMaster", [self](C& c) { if (auto* a = self(c)) { PromoteToSlaveMaster(a, true); } });
 		A("DemoteFromSlaveMaster", [self](C& c) { if (auto* a = self(c)) { PromoteToSlaveMaster(a, false); } });
 		A("ListTraineeNames", [self](C& c) { if (auto* a = self(c)) { ListTrainees(a); } });
-		A("LoadTrainee", [self](C& c) { if (auto* a = self(c)) { g_actorToJoin = a->GetFormID(); } });  // A 11911 DOM01.SetActorToJoin(self)
+		A("LoadTrainee", [self](C& c) { if (auto* a = self(c)) { SetActorToJoin(a); } });  // A 11911 DOM01.SetActorToJoin(self)
 		A("UnloadAllTrainees", [self](C& c) {
 			if (auto* a = self(c)) {
 				for (auto id : std::vector<RE::FormID>(Ensure(a).trainees)) {
@@ -2431,12 +2459,10 @@ namespace CoD::ActorAlias
 			auto*       t = ScriptActor(c, 0);
 			c.Return(s && t && (s->trainee == t->GetFormID() || s->whipped == t->GetFormID()));
 		});
-		Shim::On("DOM_Core", "SetActorToJoin", [](C& c) {
-			auto* t = ScriptActor(c, 0);
-			g_actorToJoin = t ? t->GetFormID() : 0;
-		});
-		Shim::On("DOM_Core", "ResetActorToJoin", [](C&) { g_actorToJoin = 0; });
-		Shim::On("DOM_Core", "ResetDOMActorToJoin", [](C&) { g_actorToJoin = 0; });
+		Shim::On("DOM_Core", "SetActorToJoin", [](C& c) { SetActorToJoin(ScriptActor(c, 0)); });
+		// C 10265 / 10270: only the slaver being loaded is reset (the port reset whoever was asked about)
+		Shim::On("DOM_Core", "ResetActorToJoin", [](C& c) { ResetActorToJoin(c.Arg<RE::Actor*>(0)); });
+		Shim::On("DOM_Core", "ResetDOMActorToJoin", [](C& c) { ResetActorToJoin(ScriptActor(c, 0)); });
 
 		// --- DOM_Keys: the orders of the menus and the dialogue that end here (K <line>) ---
 		const auto K = [](std::string_view a_fn, Shim::Handler a_handler) { Shim::On("DOM_Keys", a_fn, std::move(a_handler)); };

@@ -1,5 +1,7 @@
 #include "DataFixes.h"
 
+#include "Settings.h"
+
 namespace CoD::DataFixes
 {
 	namespace
@@ -29,10 +31,89 @@ namespace CoD::DataFixes
 			auto* data = RE::TESDataHandler::GetSingleton();
 			return data ? data->LookupForm<RE::TESTopicInfo>(a_local, kMaster) : nullptr;
 		}
+
+		// "Listen to me. [Abuse]" / "Listen to me, love. [Abuse]" (DOM01DialogueSlavePraiseBranchTopic): DoM offers
+		// them to every adult who is not your slave and whose relationship rank to the player is 2 or more, so any
+		// friendly NPC (an ally greets you with "love") gets a line that only opens DoM's NPC action menu. Hidden
+		// unless the player turns them on; the menu itself stays reachable through DoM's other lines and keys.
+		constexpr std::string_view kListenKey = "ShowListenToMeLines";
+		constexpr std::array<RE::FormID, 4> kListenInfos{ 0xF8306A, 0xF97476, 0xFED599, 0xFED59A };
+
+		struct Hidden
+		{
+			RE::TESTopicInfo*     info{ nullptr };
+			RE::TESConditionItem* never{ nullptr };  // ours, linked at the head of the info's conditions while hidden
+		};
+		std::vector<Hidden> g_listen;
+
+		// Subject.GetIsID(Player) == 1: never true for the NPC the player talks to
+		RE::TESConditionItem* NeverTrue()
+		{
+			auto* item = new RE::TESConditionItem();
+			item->next = nullptr;
+			item->data.object = RE::CONDITIONITEMOBJECT::kSelf;
+			item->data.functionData.function = RE::FUNCTION_DATA::FunctionID::kGetIsID;
+			item->data.functionData.params[0] = RE::TESForm::LookupByID<RE::TESNPC>(0x7);
+			item->data.functionData.params[1] = nullptr;
+			item->data.comparisonValue.f = 1.0f;
+			item->data.flags.isOR = false;
+			item->data.flags.opCode = RE::CONDITION_ITEM_DATA::OpCode::kEqualTo;
+			return item;
+		}
+
+		bool Linked(const Hidden& a_line)
+		{
+			for (auto* item = a_line.info->objConditions.head; item; item = item->next) {
+				if (item == a_line.never) {
+					return true;
+				}
+			}
+			return false;
+		}
+
+		// main thread: an AND item at the head of the list cannot join an OR group, so it only ever tightens the line
+		void ApplyListenLines()
+		{
+			const bool show = Settings::Bool(kListenKey);
+			for (auto& line : g_listen) {
+				const bool linked = Linked(line);
+				if (!show && !linked) {
+					line.never->next = line.info->objConditions.head;
+					line.info->objConditions.head = line.never;
+				} else if (show && linked) {
+					for (auto** link = &line.info->objConditions.head; *link; link = &(*link)->next) {
+						if (*link == line.never) {
+							*link = line.never->next;
+							line.never->next = nullptr;
+							break;
+						}
+					}
+				}
+			}
+			logger::info("data fixes: {} \"Listen to me [Abuse]\" line(s) {}", g_listen.size(), show ? "shown" : "hidden (setting ShowListenToMeLines off)");
+		}
+	}
+
+	void Define()
+	{
+		Settings::Define(kListenKey, "Chains of Dominion", "Dialogue", "Show \"Listen to me\" lines",
+			"Diary of Mine's \"Listen to me. [Abuse]\" and \"Listen to me, love. [Abuse]\" lines, offered to every friendly NPC "
+			"(relationship rank 2 or more) who is not your slave. They only open the NPC action menu. Off by default.",
+			"bool", 0);
+		Settings::OnChange(kListenKey, ApplyListenLines);
 	}
 
 	void Install()
 	{
+		for (const auto id : kListenInfos) {
+			if (auto* info = Info(id)) {
+				g_listen.push_back({ info, NeverTrue() });
+			} else {
+				logger::warn("data fixes: INFO {:06X} (\"Listen to me [Abuse]\") not found in {} - not switchable", id, kMaster);
+			}
+		}
+		ApplyListenLines();
+
 		int fixed = 0, missing = 0;
 
 		// INFO FED5A0 "Yes, Mistress." (DOM01DialogueSlaveUndressTopic): DoM gates it on Ref(PLAYER).GetIsSex(Male),

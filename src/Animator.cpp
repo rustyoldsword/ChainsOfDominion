@@ -1,6 +1,7 @@
 #include "Animator.h"
 
 #include "Align.h"
+#include "Animations.h"
 #include "Captivity.h"
 #include "Forms.h"
 #include "Registry.h"
@@ -107,6 +108,7 @@ namespace CoD::Animator
 		struct Running
 		{
 			RE::ActorHandle                       slave, partner;
+			RE::FormID                            pinnedSlave{ 0 }, pinnedPartner{ 0 };  // Pin by id: the handle may be gone at the end
 			const Entry*                          entry{ nullptr };
 			std::string                           key;
 			bool                                  doSlave{ false }, doPartner{ false };
@@ -305,13 +307,18 @@ namespace CoD::Animator
 				// a held slave goes back to the pose she is held in (Captivity's pose), anyone else to the default state
 				const auto* person = Registry::Find(slave.get());
 				const bool  held = person && !person->pose.empty() && Registry::In(slave.get(), "DOMActionTied");
-				Event(slave.get(), held ? std::string_view(person->pose) : std::string_view("IdleForceDefaultState"));
+				// a SexLab / OStim scene took her meanwhile: no reset event that would stand her up in it
+				if (!Animations::InScene(slave.get())) {
+					Event(slave.get(), held ? std::string_view(person->pose) : std::string_view("IdleForceDefaultState"));
+				}
 				if (!a_run.slaveWasBlocked) {
 					Lock(slave.get(), false);
 				}
 			}
 			if (partner && a_run.doPartner) {
-				Event(partner.get(), "IdleForceDefaultState");
+				if (!Animations::InScene(partner.get())) {
+					Event(partner.get(), "IdleForceDefaultState");
+				}
 				if (!a_run.partnerWasBlocked) {
 					Lock(partner.get(), false);
 				}
@@ -322,6 +329,15 @@ namespace CoD::Animator
 			// EndDualAnimBothActors / ReleaseActor: collision back on, the player back under the player's control
 			Pin(slave.get(), false);  // nothing when it was not pinned
 			Pin(partner.get(), false);
+			for (auto* a : { a_run.doSlave ? slave.get() : nullptr, a_run.doPartner ? partner.get() : nullptr }) {  // ReleaseActor 923
+				if (a && Registry::Rank(a, "DOMAnimatingFaction") == 1) {
+					Registry::Remove(a, "DOMAnimatingFaction");
+				}
+			}
+			{  // an actor gone meanwhile (deleted, unloaded) stayed in the pinned list, and a later one with its FF id froze (16.12)
+				std::unique_lock lock(g_pinLock);
+				std::erase_if(g_pinned, [&](RE::FormID id) { return id == a_run.pinnedSlave || id == a_run.pinnedPartner; });
+			}
 			if (slave && a_run.slaveGhost) {
 				Ghost(slave.get(), false);
 			}
@@ -493,20 +509,33 @@ namespace CoD::Animator
 
 	bool ModestyCovers(RE::Actor* a_actor)
 	{
-		// Our own modesty set (OAR ChainsOfDominion_Modesty, Dynamic Modesty's clips carried over with the author's
-		// permission, tools/port_modesty.py) or Dynamic Feminine Female Modesty itself: neither has a plugin, the OAR
-		// folder in Data (through MO2's virtual file system) is the test
-		static const bool installed = [] {
+		// Our own modesty set (OAR ChainsOfDominion_Modesty: women - Dynamic Modesty's clips carried over with the
+		// author's permission, tools/port_modesty.py; men - vanilla male locomotion with the upper body in DoM's male
+		// cover pose, tools/male_modesty.py, subfolder naked_male) or Dynamic Feminine Female Modesty itself (women
+		// only): none has a plugin, the OAR folder in Data (through MO2's virtual file system) is the test
+		struct Installed
+		{
+			bool women;
+			bool men;
+		};
+		static const Installed installed = [] {
 			const auto oar = std::filesystem::current_path() / L"Data" / L"meshes" / L"actors" / L"character" / L"animations" / L"OpenAnimationReplacer";
 			std::error_code ec;
 			const bool      ours = std::filesystem::exists(oar / L"ChainsOfDominion_Modesty" / L"config.json", ec);
+			const bool      oursMale = std::filesystem::exists(oar / L"ChainsOfDominion_Modesty" / L"naked_male" / L"config.json", ec);
 			const bool      theirs = std::filesystem::exists(oar / L"KP_nudeNPC" / L"config.json", ec);
-			logger::info("animator: modesty animations - ours {}, Dynamic Feminine Female Modesty {}{}", ours ? "found" : "MISSING", theirs ? "found" : "not found",
-				ours || theirs ? ": they cover naked slaves standing and walking, DoM's still cover pose is not played on them" : "");
-			return ours || theirs;
+			logger::info("animator: modesty animations - ours {} (men {}), Dynamic Feminine Female Modesty {}: DoM's still cover pose is not played on {}",
+				ours ? "found" : "MISSING", oursMale ? "found" : "MISSING", theirs ? "found" : "not found",
+				ours || theirs ? (oursMale ? "naked slaves of either sex" : "naked female slaves") : (oursMale ? "naked male slaves" : "anyone"));
+			return Installed{ ours || theirs, oursMale };
 		}();
 		const auto* base = a_actor ? a_actor->GetActorBase() : nullptr;
-		return installed && base && base->GetSex() == RE::SEX::kFemale && !a_actor->IsPlayerRef();
+		if (!base || a_actor->IsPlayerRef()) {
+			return false;
+		}
+		// a still full-body cover idle slides a slave who moves (legs frozen): where an OAR set covers his or her sex
+		// in every move, the default state is sent instead and the set plays
+		return base->GetSex() == RE::SEX::kFemale ? installed.women : installed.men;
 	}
 
 	int SceneCount(std::string_view a_key)
@@ -538,11 +567,12 @@ namespace CoD::Animator
 		// DoM bug, fixed: a bound variant animated a slave held in furniture too, which pulled her off the cross or out of
 		// the pillory; a slave fixed in place never takes part in a paired scene
 		const bool fixed = FixedInPlace(a_slave);
-		run.doSlave = !e->anims1.empty() && (!held || a_bounded) && !fixed && !Registry::In(a_slave, "DOMAnimatingFaction");
+		// (the SexLab / OStim half of that rule was missing: only DoM's own DOMAnimatingFaction was read)
+		run.doSlave = !e->anims1.empty() && (!held || a_bounded) && !fixed && !Registry::In(a_slave, "DOMAnimatingFaction") && Animations::Allowed(a_slave, a_key);
 		if (a_partner && a_partner->Is3DLoaded() && !e->anims2.empty()) {
 			const bool player = a_partner->IsPlayerRef();
 			run.doPartner = (!player || Settings::Bool("doPlayerAnim")) && !Registry::In(a_partner, "DOMActionTied") &&
-			                !Registry::In(a_partner, "DOMAnimatingFaction");
+			                !Registry::In(a_partner, "DOMAnimatingFaction") && Animations::Allowed(a_partner, a_key);
 			run.partner = a_partner->GetHandle();
 		}
 		if (!run.doSlave && !run.doPartner) {
@@ -599,6 +629,13 @@ namespace CoD::Animator
 			Lock(a_partner, true);
 			Event(a_partner, "IdleForceDefaultState");
 		}
+		// LockActor 735 / LockActors 766: rank 1 = "in a DoM animation" - 64 INFOs pick their lines on it (the port only
+		// blocked movement, so those lines never came, 16.12). A rank already there (2: a sex scene) is left alone.
+		for (auto* a : { run.doSlave ? a_slave : nullptr, run.doPartner ? a_partner : nullptr }) {
+			if (a && !Registry::In(a, "DOMAnimatingFaction")) {
+				Registry::SetRank(a, "DOMAnimatingFaction", 1);
+			}
+		}
 		// StartDualAnim 800 / LockActors 760, lost in the port until 03.12: with both capsules on one spot the physics
 		// pushed the actors apart and the captor choked the victim from a distance (owner, Breezehome test). DoM turns
 		// the partner's collision off and hands the player to the AI while it animates.
@@ -607,6 +644,8 @@ namespace CoD::Animator
 			run.partnerGhost = Ghost(a_partner, true);
 			Pin(a_slave, true);
 			Pin(a_partner, true);
+			run.pinnedSlave = a_slave->GetFormID();
+			run.pinnedPartner = a_partner->GetFormID();
 			// StartDualAnim -> ScaleActorToOther 551 (doRescale, on by default): a paired animation is made for two
 			// actors of one size, so the slave takes the partner's height for the scene. Ported 04.12 - until then it
 			// was skipped and a shorter or taller slave missed the partner's hands. DoM bug, fixed: it set the scale to
@@ -656,6 +695,20 @@ namespace CoD::Animator
 		}
 		const auto now = std::chrono::steady_clock::now();
 		for (auto it = g_running.begin(); it != g_running.end();) {
+			// a SexLab / OStim scene took one of the actors: the CoD scene ends quietly at once (unlocked, no snapping, End
+			// sends no reset event to an actor in such a scene)
+			{
+				auto slave = it->slave.get();
+				auto partner = it->partner.get();
+				const bool taken = (it->doSlave && Animations::InScene(slave.get())) || (it->doPartner && Animations::InScene(partner.get()));
+				if (taken) {
+					logger::info("animator: scene {} ended early - a SexLab/OStim scene took {}", it->key,
+						it->doSlave && Animations::InScene(slave.get()) ? "the slave" : "the partner");
+					End(*it);
+					it = g_running.erase(it);
+					continue;
+				}
+			}
 			// a paired scene holds both actors on the slave's spot every tick (100 ms): the animations are made for one
 			// shared root, so the captor must stand exactly where the slave stands
 			if (it->doSlave && it->doPartner && it->prev >= 0) {
@@ -697,5 +750,9 @@ namespace CoD::Animator
 			End(run);
 		}
 		g_running.clear();
+		{
+			std::unique_lock lock(g_pinLock);  // no scene of this module outlives a load
+			g_pinned.clear();
+		}
 	}
 }

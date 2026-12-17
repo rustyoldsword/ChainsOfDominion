@@ -82,6 +82,31 @@ namespace DOMFW::Tears
 			logger::info("tears: Lacrima.StopCrying({:08X}) {}", a_actor->GetFormID(), ok ? "" : "FAILED");
 		}
 
+		// Reddened lids under Lacrima's tears: our SlaveTats face tattoo "Red Eyes <level>" (section CoDRedEyes,
+		// textures\actors\character\slavetats\ChainsOfDominion.json; SlaveTats NG ++ takes the UBE copy for UBE races).
+		// One level at a time: the others are taken off first, only the last call redraws. SlaveTats keeps the tattoo in
+		// the save, so nothing is reapplied on load. No SlaveTats: no red eyes, the tears still run.
+		void RedEyes(RE::Actor* a_actor, std::int32_t a_level)
+		{
+			static const bool slaveTats = RE::TESDataHandler::GetSingleton()->LookupModByName("SlaveTats.esp") != nullptr;
+			auto* vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
+			if (!slaveTats || !vm || !a_actor) return;
+			RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> none;
+			for (std::int32_t i = 1; i <= 3; ++i) {
+				if (i == a_level) continue;
+				RE::Actor* who = a_actor;
+				const bool last = a_level == 0 && i == 3;
+				vm->DispatchStaticCall("SlaveTats", "simple_remove_tattoo",
+					RE::MakeFunctionArguments(std::move(who), RE::BSFixedString("CoDRedEyes"), RE::BSFixedString(std::format("Red Eyes {}", i)), bool{ last }, true), none);
+			}
+			if (a_level > 0) {
+				RE::Actor* who = a_actor;
+				vm->DispatchStaticCall("SlaveTats", "simple_add_tattoo",
+					RE::MakeFunctionArguments(std::move(who), RE::BSFixedString("CoDRedEyes"), RE::BSFixedString(std::format("Red Eyes {}", a_level)), std::int32_t{ 0 }, true, true, 1.0f), none);
+			}
+			logger::info("tears: red eyes {:08X} level {}", a_actor->GetFormID(), a_level);
+		}
+
 		// A repeat waits while a SexLab scene runs: Lacrima SexLab drives the tears then, and a Cry of ours would
 		// replace its intensity and time.
 		bool InSexLabScene(RE::Actor* a_actor)
@@ -107,6 +132,7 @@ namespace DOMFW::Tears
 			SKSE::GetTaskInterface()->AddTask([id, level, a_mascara, a_burst, seconds] {
 				auto* actor = RE::TESForm::LookupByID<RE::Actor>(id);
 				if (!actor) return;
+				RedEyes(actor, level);
 				if (level == 0) Stop(actor);
 				else if (a_burst) Cry(actor, Intensity(level), seconds, a_mascara);
 			});

@@ -28,6 +28,19 @@ GLOBAL_OVERRIDES = {
     # off by default (owner's decision, old framework 0.16.1); the menu turns them on
     "activatecombatabduction": ("DOM_ActivateCombatAbduction", 0),
     "activatecombatrecruit": ("DOM_ActivateCombatRecruit", 0),
+    # DOM_MCM DoGenderPage 4645 / 6966: the topic toggles are mirrored into the globals 79 / 105 INFOs read; without the
+    # link the menu toggles changed nothing in the dialogue (16.12). DoM defaults.
+    "oppositesextoggle": ("DOM_OppositeSexTopics", 1),
+    "samesextoggle": ("DOM_SameSexTopics", 0),
+}
+
+# "Activate" toggles that DOM_MCM mirrored by hand into a "Deactivate" global (OnOptionSelect 5138, 5684, 5689):
+# the global holds the opposite of the toggle. Value = the toggle's default here.
+INVERTED_GLOBALS = {
+    # owner 07.12: "Let's have a serious chat" on every NPC is off by default (DoM: on)
+    "activatedialoguefornpc": ("DOM_DeactivateDialogueForNPC", 0),
+    "activatedialoguefollow": ("DOM_DeactivateDialogueFollow", 1),
+    "activatedialoguefordom": ("DOM_DeactivateDialogueForDOM", 1),
 }
 
 # plain defaults this mod changes on purpose (no global involved)
@@ -35,6 +48,8 @@ DEFAULT_OVERRIDES = {
     # owner 26.11: untying a slave takes the ropes off - cuffs and gag go with it (DoM: both off)
     "removecuffstoggle": 1,
     "removegagtoggle": 1,
+    # owner 07.12: the player's ledger is not handed out on its own (not immersive); the menu turns it on
+    "playerledgertoggle": 0,
 }
 
 
@@ -132,6 +147,9 @@ def main():
             entry["default"] = default if default is not None else 0
         if low in GLOBAL_OVERRIDES:
             entry["global"], entry["default"] = GLOBAL_OVERRIDES[low]
+        if low in INVERTED_GLOBALS:
+            entry["global"], entry["default"] = INVERTED_GLOBALS[low]
+            entry["invert"] = True
         if low in DEFAULT_OVERRIDES:
             entry["default"] = DEFAULT_OVERRIDES[low]
         if low in DROPPED:

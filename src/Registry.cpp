@@ -58,7 +58,22 @@ namespace CoD::Registry
 			} catch (const std::exception&) {
 			}
 		}
+		// the engine also reads a faction's relations (combat reactions) without any condition: DOMPlayerEnemyFaction is
+		// an enemy of the player, DOMNotPlayerSlaverFaction an ally of the NPC-owned slaves. Kept only in the registry,
+		// they never acted on the game (16.12). Every DoM faction with a relation is mirrored too.
+		std::size_t related = 0;
+		if (!g_projected.empty()) {
+			if (auto* data = RE::TESDataHandler::GetSingleton()) {
+				for (auto* faction : data->GetFormArray<RE::TESFaction>()) {
+					const auto* file = faction ? faction->GetFile(0) : nullptr;
+					if (file && file->GetFilename() == "DiaryOfMine.esm" && !faction->reactions.empty() && g_projected.insert(faction).second) {
+						++related;
+					}
+				}
+			}
+		}
 		g_projectAll = g_projected.empty();
+		logger::info("registry: {} factions with relations mirrored as well", related);
 		logger::info("registry: {} of {} factions are read by the engine and mirrored into the game{}", g_projected.size(), named,
 			g_projectAll ? " - table missing, EVERY rank will be mirrored" : "; all others stay in the registry");
 		return true;
@@ -350,7 +365,14 @@ namespace CoD::Registry
 				people.push_back(p);
 			}
 		}
-		std::uint32_t captives = 0, recleared = 0, dropped = 0;
+		std::uint32_t captives = 0, recleared = 0, dropped = 0, unmarked = 0;
+		// A 572 ReCheck / DOM_PlayerAlias 547: no scene survives a load, so the "in a scene" mark goes from everyone. The
+		// port lost this sweep: a mark left by a scene cut short by a load (or one whose end was never seen) kept
+		// SceneBusy true for good - the slave refused every order and the player every paired animation (16.12).
+		if (auto* player = RE::PlayerCharacter::GetSingleton(); player && In(player, "DOMAnimatingFaction")) {
+			Remove(player, "DOMAnimatingFaction");
+			++unmarked;
+		}
 		for (const auto& p : people) {
 			auto* actor = RE::TESForm::LookupByID<RE::Actor>(p.ref);
 			if (!actor) {
@@ -360,6 +382,10 @@ namespace CoD::Registry
 				Forget(p.ref);
 				++dropped;
 				continue;
+			}
+			if (!actor->IsPlayerRef() && In(actor, "DOMAnimatingFaction")) {
+				Remove(actor, "DOMAnimatingFaction");
+				++unmarked;
 			}
 			if (!p.Is(kCaptive)) {
 				continue;
@@ -374,6 +400,7 @@ namespace CoD::Registry
 			}
 			Project(actor);
 		}
-		logger::info("registry: {} captive(s) after load, {} re-protected from the cell reset, {} gone", captives, recleared, dropped);
+		logger::info("registry: {} captive(s) after load, {} re-protected from the cell reset, {} gone, {} scene mark(s) cleared", captives, recleared, dropped,
+			unmarked);
 	}
 }

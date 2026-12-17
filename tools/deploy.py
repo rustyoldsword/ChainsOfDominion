@@ -128,6 +128,14 @@ def main():
                 if leaks(src_file):
                     sys.exit("privacy check failed in asset " + src_file)
                 changed += copy(src_file, os.path.join(dst_dir, f))
+    # our own Data files made by tools (assets\data is a Data tree: red eyes tattoos from tools\gen_red_eyes.py)
+    data_tree = os.path.join(ROOT, "assets", "data")
+    for base, _dirs, names in os.walk(data_tree):
+        for f in names:
+            src_file = os.path.join(base, f)
+            if leaks(src_file):
+                sys.exit("privacy check failed in asset " + src_file)
+            changed += copy(src_file, os.path.join(MOD, os.path.relpath(src_file, data_tree)))
     readme = os.path.join(ROOT, "docs", "Chains of Dominion__README.md")
     if os.path.isfile(readme):
         changed += copy(readme, os.path.join(MOD, "docs", "Chains of Dominion__README.md"))

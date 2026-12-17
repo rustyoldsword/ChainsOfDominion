@@ -355,7 +355,7 @@ namespace CoD::Sex::OStim
 					m->handleSexStart(aggressive, {});
 					SetAnimatingFaction(a);
 					if (hasPlayer) {
-						HoldBus(true, "OStim scene with a captive");
+						HoldBus(true, "OStim scene with a captive", { a });
 					}
 				} else {
 					SetAnimatingFaction(a);
@@ -494,6 +494,9 @@ namespace CoD::Sex::OStim
 					m->aa_OnSexEnd();
 				}
 				ClearAnimatingFaction(a);
+				if (Registry::Rank(a, "DOMAnimatingFaction") == 2) {  // the player and untracked slaves kept the mark (16.12)
+					Registry::Remove(a, "DOMAnimatingFaction");
+				}
 			}
 			if (withPlayerCaptive) {
 				HoldBus(false, "OStim scene with a captive ended");
@@ -538,6 +541,34 @@ namespace CoD::Sex::OStim
 			return out;
 		}
 
+		// Start (below) marked the actors before OStim answered: SexLab's animating faction (SetAnimatingFaction), DoM's
+		// DOMAnimatingFaction 2, the OStim-driven flag, the captive's scene state and the scene-busy bit. Only a thread end
+		// undid that, so a scene OStim never started left the actors "animating" for good (the bus kept bit 1, every CoD
+		// idle was refused). Undone here, as the thread end would.
+		void UndoFailedStart(const std::vector<RE::FormID>& a_ids, const char* a_why)
+		{
+			bool hasPlayer = false, hasCaptive = false;
+			for (auto id : a_ids) {
+				auto* a = ActorById(id);
+				if (!a) {
+					continue;
+				}
+				hasPlayer = hasPlayer || a->IsPlayerRef();
+				ClearAnimatingFaction(a);
+				if (auto* m = MindOf(a)) {
+					hasCaptive = true;
+					m->SetOStimDriven(false);
+					m->aa_OnSexEnd();  // canAnimate / canIdle back, SexlabEndScene (DOMAnimatingFaction removed), behaviour resumed
+				} else if (Registry::Rank(a, "DOMAnimatingFaction") == 2) {
+					Registry::Remove(a, "DOMAnimatingFaction");
+				}
+			}
+			if (hasPlayer && hasCaptive) {
+				HoldBus(false, "DoM OStim scene did not start");
+			}
+			logger::warn("ostim: DoM scene not started ({}) - the scene marks of its {} actor(s) undone", a_why, a_ids.size());
+		}
+
 		void QuickStart(std::vector<RE::FormID> a_ids, std::string a_scene)
 		{
 			std::vector<RE::Actor*> actors;
@@ -547,6 +578,7 @@ namespace CoD::Sex::OStim
 				}
 			}
 			if (actors.size() < 2) {
+				UndoFailedStart(a_ids, "an actor is gone");
 				return;
 			}
 			RE::TESObjectREFR* furniture = nullptr;
@@ -554,6 +586,7 @@ namespace CoD::Sex::OStim
 				const int tid = a_tid.IsInt() ? a_tid.GetSInt() : -1;
 				if (tid < 0) {
 					logger::warn("ostim: OThread.QuickStart did not start the scene '{}'", a_scene);
+					UndoFailedStart(a_ids, "OThread.QuickStart refused");
 					return;
 				}
 				for (auto id : a_ids) {  // seed the participant cache with the actors DoM picked (320)
@@ -563,6 +596,7 @@ namespace CoD::Sex::OStim
 			}), std::move(actors), std::string(a_scene), std::move(furniture));
 			if (!sent) {
 				logger::warn("ostim: OThread.QuickStart could not be called");
+				UndoFailedStart(a_ids, "OThread.QuickStart not callable");
 			}
 		}
 
@@ -659,7 +693,7 @@ namespace CoD::Sex::OStim
 		}
 		ActorsStartScene(a_actors, tagList, false, false, false, false);
 		if (hasPlayer && std::ranges::any_of(a_actors, [](RE::Actor* a) { return MindOf(a) != nullptr; })) {
-			HoldBus(true, "DoM OStim scene");
+			HoldBus(true, "DoM OStim scene", a_actors);
 		}
 		std::vector<RE::FormID> ids;
 		for (auto* a : a_actors) {

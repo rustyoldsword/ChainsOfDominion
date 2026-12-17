@@ -17,7 +17,8 @@ namespace CoD::Captivity
 	// make the actor the player's captive (after Bind). False = no free slot / not allowed; the actor is let go again.
 	bool Enslave(RE::Actor* a_actor, Capture::How a_how);
 	// free the captive: factions, AI values, alias, restraints - back to what the capture took
-	void Release(RE::Actor* a_actor, const char* a_why);
+	// a_freed false: she escaped (A 1303 ReleaseOrDelete(false) - not freed, no relationship gain)
+	void Release(RE::Actor* a_actor, const char* a_why, bool a_freed = true);
 	// the captive died: the registry forgets it; the corpse itself is not touched
 	void OnDeath(RE::Actor* a_actor);
 

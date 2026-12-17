@@ -1,6 +1,7 @@
 #include "Sex.h"
 #include "SexInternal.h"
 
+#include "ActorAlias.h"
 #include "Animator.h"
 #include "Bathing.h"
 #include "Captivity.h"
@@ -82,6 +83,10 @@ namespace CoD::Sex
 
 		// the actors DOM_Core keeps to join a scene (C 10300-10380): captives, by actor
 		std::array<RE::FormID, 3> g_join{};
+
+		// the captives the scene-busy bit was held for (HoldBus), until it is released
+		std::unordered_set<RE::FormID> g_busFor;
+		std::mutex                     g_busLock;
 
 		RE::Actor* ActorById(RE::FormID a_id) { return a_id ? RE::TESForm::LookupByID<RE::Actor>(a_id) : nullptr; }
 
@@ -306,6 +311,8 @@ namespace CoD::Sex
 					m->aa_SexlabEndScene();
 				} else if (a && !a->IsPlayerRef()) {
 					TrainNPC(a);
+				} else if (a) {
+					Registry::Remove(a, "DOMAnimatingFaction");  // the player's mark (DoM: her alias SexlabEndScene, 16.12)
 				}
 			}
 		}
@@ -372,7 +379,7 @@ namespace CoD::Sex
 			}
 			ActorsStartScene(a_actors, tagList, v, an, o, same);
 			if (hasPlayer) {
-				HoldBus(true, "DoM sex scene (no animation framework)");
+				HoldBus(true, "DoM sex scene (no animation framework)", a_actors);
 			}
 			logger::info("sex: timed scene without an animation framework for {} actor(s) ({}{})", a_actors.size(), a_tags, aggressive ? ", aggressive" : "");
 			std::vector<RE::FormID> ids;
@@ -468,8 +475,38 @@ namespace CoD::Sex
 			StartNotSexlab(actors, a_tags, a_punishment, a_reason, true);
 		}
 
-		void StartSexLabPPlus(const std::vector<RE::Actor*>& a_actors, const std::string& a_tags, RE::Actor* a_victim, bool a_aggressive, RE::TESObjectREFR* a_center,
-			bool a_allowBed, std::string a_hook, bool a_punishment, const std::string& a_reason)  // StartSexlabPP 1680
+		// DoM bug, fixed: StartSexlabPP (1680) asked P+ once, with every tag required, and fell back to the timed scene
+		// without animations when nothing matched (a female player and a female slave: Aggressive + Lesbian + femdom
+		// matched 0 of 1179 scenes). The tags are relaxed step by step, like the classic path does it: first without
+		// the tags DoM adds itself (GetAdditionalTags), then without the kinky choices (only the act: Vaginal, Oral,
+		// Anal), then without the act, then without any tag. A scene that was aggressive keeps "Aggressive" until the
+		// last step, so a rape never turns into a gentle scene while an aggressive one exists for these actors.
+		std::vector<std::string> PPlusTagSteps(const std::string& a_tags, const std::string& a_callerTags)
+		{
+			const bool  aggressive = StringHasTag(a_tags, "Aggressive");
+			const auto  withAggressive = [&](std::string a_set) {
+				if (aggressive && !StringHasTag(a_set, "Aggressive")) {
+					a_set = AddTag(a_set, "Aggressive");
+				}
+				return a_set;
+			};
+			std::string act;
+			for (const char* t : { "Vaginal", "Oral", "Anal" }) {
+				if (StringHasTag(a_callerTags, t)) {
+					act = AddTag(act, t);
+				}
+			}
+			std::vector<std::string> steps;
+			for (const auto& tags : { a_tags, withAggressive(a_callerTags), withAggressive(act), withAggressive(""), std::string() }) {
+				if (std::ranges::find(steps, tags) == steps.end()) {
+					steps.push_back(tags);
+				}
+			}
+			return steps;
+		}
+
+		void StartSexLabPPlus(const std::vector<RE::Actor*>& a_actors, const std::string& a_tags, const std::string& a_callerTags, RE::Actor* a_victim,
+			bool a_aggressive, RE::TESObjectREFR* a_center, bool a_allowBed, std::string a_hook, bool a_punishment, const std::string& a_reason)  // StartSexlabPP 1680
 		{
 			if (a_hook.empty()) {
 				a_hook = a_aggressive ? "PostRape" : "PostFornicate";
@@ -479,26 +516,53 @@ namespace CoD::Sex
 				ids.push_back(IdOf(a));
 			}
 			const RE::FormID victim = a_aggressive ? IdOf(a_victim) : 0;
-			RE::Actor*       submissive = a_aggressive ? a_victim : nullptr;
-			const bool sent = Vm::CallMethod(g_env.framework, "SexLabFramework", "StartScene",
-				OnMain([ids, victim, tags = a_tags, a_punishment, reason = a_reason](RE::BSScript::Variable a_thread) {
-					if (!a_thread.IsObject() || !a_thread.GetObject()) {
-						StartFailed(ids, tags, a_punishment, reason, "StartScene returned None");
-						return;
+			const RE::FormID center = a_center ? a_center->GetFormID() : 0;
+			const auto       steps = std::make_shared<std::vector<std::string>>(PPlusTagSteps(a_tags, a_callerTags));
+			auto             step = std::make_shared<std::function<void(std::size_t)>>();
+			*step = [=](std::size_t a_index) {
+				if (a_index >= steps->size()) {
+					StartFailed(ids, a_tags, a_punishment, a_reason, "StartScene returned None");
+					return;
+				}
+				std::vector<RE::Actor*> actors;
+				for (auto id : ids) {
+					if (auto* a = ActorById(id)) {
+						actors.push_back(a);
 					}
-					if (victim) {  // DoM bug, fixed: 1709 disallowed the redress of the first actor, who need not be the victim
-						if (auto* v = ActorById(victim); v && Vm::Get()) {
-							auto         object = a_thread.GetObject();
-							Vm::Callback none;
-							Vm::Get()->DispatchMethodCall(object, "SetIsRedressAllowed", RE::MakeFunctionArguments(std::move(v), false), none);
+				}
+				if (actors.size() != ids.size()) {
+					StartFailed(ids, a_tags, a_punishment, a_reason, "an actor is gone");
+					return;
+				}
+				const std::string& tags = (*steps)[a_index];
+				RE::Actor*         submissive = ActorById(victim);
+				RE::TESObjectREFR* c = center ? RE::TESForm::LookupByID<RE::TESObjectREFR>(center) : nullptr;
+				const bool sent = Vm::CallMethod(g_env.framework, "SexLabFramework", "StartScene",
+					OnMain([=](RE::BSScript::Variable a_thread) {
+						if (!a_thread.IsObject() || !a_thread.GetObject()) {
+							if (a_index + 1 < steps->size()) {
+								logger::info("sex: P+ found no scene for [{}], trying [{}]", tags, (*steps)[a_index + 1]);
+							}
+							(*step)(a_index + 1);
+							return;
 						}
-					}
-				}),
-				std::vector<RE::Actor*>(a_actors), std::string(a_tags), std::move(submissive), std::move(a_center), static_cast<std::int32_t>(a_allowBed ? 1 : 0),
-				std::move(a_hook));
-			if (!sent) {
-				StartFailed(ids, a_tags, a_punishment, a_reason, "the call could not be sent");
-			}
+						if (a_index > 0) {
+							logger::info("sex: P+ started the scene with the tags [{}]", tags);
+						}
+						if (victim) {  // DoM bug, fixed: 1709 disallowed the redress of the first actor, who need not be the victim
+							if (auto* v = ActorById(victim); v && Vm::Get()) {
+								auto         object = a_thread.GetObject();
+								Vm::Callback none;
+								Vm::Get()->DispatchMethodCall(object, "SetIsRedressAllowed", RE::MakeFunctionArguments(std::move(v), false), none);
+							}
+						}
+					}),
+					std::move(actors), std::string(tags), std::move(submissive), std::move(c), static_cast<std::int32_t>(a_allowBed ? 1 : 0), std::string(a_hook));
+				if (!sent) {
+					StartFailed(ids, a_tags, a_punishment, a_reason, "the call could not be sent");
+				}
+			};
+			(*step)(0);
 		}
 
 		// the classic API (and P+ with "UseSexlapPPlusSSA" off): GetAnimationsByTags (639) then StartSex (1179)
@@ -751,7 +815,21 @@ namespace CoD::Sex
 			}
 		}
 
-		void HoldBus(bool a_held, const char* a_why) { SceneGuard::Set(a_held, a_why); }
+		void HoldBus(bool a_held, const char* a_why, const std::vector<RE::Actor*>& a_scene)
+		{
+			// first the bit: a released -> held change forgets the captives of an earlier hold (SceneGuard calls the forget
+			// of SetKeepAlive on every change, whoever made it - Capture, the timeout, a load); then this scene's captives
+			SceneGuard::Set(a_held, a_why);
+			if (!a_held) {
+				return;
+			}
+			std::scoped_lock lock(g_busLock);
+			for (auto* a : a_scene) {
+				if (MindOf(a)) {
+					g_busFor.insert(a->GetFormID());
+				}
+			}
+		}
 	}
 
 	// =================================================================================================== environment
@@ -824,8 +902,8 @@ namespace CoD::Sex
 		if (g_env.arousal) {
 			Forms::SetFaction(a_actor, g_env.arousal, std::clamp(static_cast<int>(a_next), 0, 100));
 		}
-		if (g_env.animating && Forms::InFaction(a_actor, g_env.animating)) {
-			return;  // handled by SexLab
+		if (IsAnimating(a_actor)) {
+			return;  // handled by the scene (SexLab or OStim): no SOS event into it
 		}
 		if ((a_actorSex % 2) != 0 || !a_actor->Is3DLoaded()) {
 			return;
@@ -996,6 +1074,7 @@ namespace CoD::Sex
 				femdom = true;
 			}
 			const std::string suppressed = GetSuppressedTags(a_actors[0], allGirls, femdom, hasPlayer);
+			const std::string callerTags = a_tags;  // before DoM's own additions: the P+ fallback steps drop those first
 			a_tags = GetAdditionalTags(a_tags, a_actors[0], allGirls, aggressive, femdom, hasPlayer);
 			Trace(std::format("StartSexlabWithArrays: {} actor(s) allgirls={} femdom={} aggressive={} player={} tags={} suppressed={}", nac, allGirls, femdom, aggressive,
 				hasPlayer, a_tags, suppressed));
@@ -1058,7 +1137,7 @@ namespace CoD::Sex
 			logger::info("sex: DoM scene for {} actor(s) to SexLab{} ({}{}, victim {})", nac, HasSexLabPPlus() ? " P+" : "", a_tags, aggressive ? ", aggressive" : "",
 				NameOf(victim));
 			if (HasSexLabPPlus() && Opt("useSexlapPPlusSSA")) {
-				StartSexLabPPlus(a_actors, a_tags, victim, aggressive, a_center, a_allowBed, a_hook, a_punishment, a_reason);
+				StartSexLabPPlus(a_actors, a_tags, callerTags, victim, aggressive, a_center, a_allowBed, a_hook, a_punishment, a_reason);
 			} else {
 				const bool requireAll = nac <= 2 ? Opt("requireSLTags") : nac == 3 ? Opt("requireSLTags3") : Opt("requireSLTags4");
 				StartSexLabClassic(a_actors, a_tags, suppressed, requireAll, victim, aggressive, a_center, a_allowBed, a_hook, a_punishment, a_reason);
@@ -1095,7 +1174,7 @@ namespace CoD::Sex
 			m->handleSexStart(a_isVictim, t.tags);
 			t.started.insert(a_actor->GetFormID());
 			if (t.hasPlayer) {
-				HoldBus(true, "sex scene with a captive");
+				HoldBus(true, "sex scene with a captive", { a_actor });
 			}
 		}
 
@@ -1213,6 +1292,13 @@ namespace CoD::Sex
 					m->handleSexEnd(t.tags, t.hasPlayer);
 				} else if (!a->IsPlayerRef()) {
 					TrainNPC(a);
+				}
+			}
+			// GetReadyForScene marked every actor with rank 2; the player (no mind) and a slave whose start never came were
+			// left marked, and SceneBusy stayed true for them (DoM: the player's alias SexlabEndScene, 16.12)
+			for (auto id : t.actors) {
+				if (auto* a = ActorById(id); a && Registry::Rank(a, "DOMAnimatingFaction") == 2) {
+					Registry::Remove(a, "DOMAnimatingFaction");
 				}
 			}
 			if (t.ours && t.aggressive && t.victim) {
@@ -1552,7 +1638,11 @@ namespace CoD::Sex
 	void StartSexWith(RE::Actor* a_slave, RE::Actor* a_abuser, const std::string& a_type, bool a_aggro, const std::string& a_reason, bool a_ostim)
 	{
 		auto* m = MindOf(a_slave);
-		if (!m || !Asks(m, a_aggro)) {
+		if (!m) {
+			return;
+		}
+		ActorAlias::CatchRunaway(a_slave);  // I 3237 CheckRunningAway (missing in the port, 16.12)
+		if (!Asks(m, a_aggro)) {
 			return;
 		}
 		AnimWith(a_slave, a_abuser, a_type, a_aggro, a_reason, a_ostim && g_env.ostim);
@@ -1580,6 +1670,21 @@ namespace CoD::Sex
 		}
 		g_env.active = RE::TESForm::LookupByEditorID<RE::BGSKeyword>("SexLabActive");
 		OStim::Install();
+		// a SexLab / OStim scene with a captive may run longer than the bus timeout (180 s): the bit stays while one of the
+		// captives it was held for is still in the scene (16.12: released mid-scene, CoD went "not busy" around it)
+		// A captive that left its scene is dropped (it cannot keep a later hold alive from an unrelated scene); the list is
+		// forgotten whenever the bit changes state (released, or held again by anyone)
+		SceneGuard::SetKeepAlive(
+			SceneGuard::kDiaryOfMine,
+			[] {
+				std::scoped_lock lock(g_busLock);
+				std::erase_if(g_busFor, [](RE::FormID a_id) { return !IsAnimating(ActorById(a_id)); });
+				return !g_busFor.empty();
+			},
+			[] {
+				std::scoped_lock lock(g_busLock);
+				g_busFor.clear();
+			});
 		static ModEvents sink;
 		if (auto* source = SKSE::GetModCallbackEventSource()) {
 			source->AddEventSink(&sink);
@@ -1592,6 +1697,10 @@ namespace CoD::Sex
 	{
 		g_threads.clear();
 		g_requests.clear();
+		{
+			std::scoped_lock lock(g_busLock);
+			g_busFor.clear();
+		}
 		g_join.fill(0);
 		OStim::OnGame();
 		// DoM's Initialize: the globals the dialogue conditions read (DOM_HasSexlab, DOM_HasOstim, DOM_UseOstim)

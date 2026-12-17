@@ -1,4 +1,5 @@
 #include "ActorAlias.h"
+#include "Animations.h"
 #include "Animator.h"
 #include "Bathing.h"
 #include "Capture.h"
@@ -133,6 +134,7 @@ namespace
 		CoD::Mind::OnGame();
 		CoD::Diary::OnGame();
 		CoD::Animator::OnGame();
+		CoD::Animations::OnGame();
 		CoD::Interactions::OnGame();
 		CoD::Sex::OnGame();
 		CoD::Bathing::OnGame();
@@ -200,8 +202,8 @@ namespace
 			DOMFW::StruggleSound::Configure({});
 			DOMFW::StruggleSound::Load();
 			CoD::Input::Install();
+			CoD::Status::InstallMenu();  // Captives first in the menu, then the settings pages
 			CoD::Settings::InstallMenu();
-			CoD::Status::InstallMenu();
 			CoD::PanelModule::Install();
 			CoD::Rest::Install();
 			if (auto* events = RE::ScriptEventSourceHolder::GetSingleton()) {
@@ -272,6 +274,7 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 	CoD::Clothes::Define();
 	CoD::PreyModule::Define();
 	CoD::PanelModule::Define();
+	CoD::DataFixes::Define();
 	CoD::Bridges::Define();
 	CoD::Personality::Define();
 	CoD::Mind::Define();

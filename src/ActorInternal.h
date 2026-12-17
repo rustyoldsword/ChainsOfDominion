@@ -3,6 +3,7 @@
 // Shared between the ActorAlias files (ActorState.cpp, ActorBehaviours.cpp, ActorEscapes.cpp, ActorComments.cpp,
 // ActorExtras.cpp). Not for other modules: they use ActorAlias.h.
 #include "ActorAlias.h"
+#include "Animations.h"
 #include "MindState.h"
 #include "Shim.h"
 

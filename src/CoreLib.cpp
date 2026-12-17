@@ -1943,6 +1943,11 @@ namespace CoD::CoreLib
 			static MenuSink sink;
 			ui->AddEventSink<RE::MenuOpenCloseEvent>(&sink);
 		}
+		// DOM_MCM OnOptionSelect 5554-5581 / 5642: a toggle takes effect at once, not at the next load
+		for (const char* key : { "HasAbductionSpell", "HasMenuSpell", "HasMenuPower", "HasInfoSpell", "HasInfoPower", "HasDiarySpell", "HasDiaryPower" }) {
+			Settings::OnChange(key, [] { RegisterSpells(true); });
+		}
+		Settings::OnChange("hasSlapTool", [] { CheckPlayersEquipment(); });
 		logger::info("core: DOM_Core library ready ({} description list(s), {} punishment type(s), {} praise type(s))", g_desc.size(), Types(true).size(),
 			Types(false).size());
 	}

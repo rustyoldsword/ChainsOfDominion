@@ -9,4 +9,5 @@ namespace CoD::Input
 	void Install();  // kDataLoaded
 	void Bind(std::string_view a_setting, Handler a_handler);
 	bool GameAcceptsKeys();  // no menu that should swallow a hot key is open
+	std::string KeyName(int a_code);  // "G", "Left Shift", "Mouse 4"; "none" for -1 / 0
 }

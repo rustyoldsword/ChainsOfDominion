@@ -8,6 +8,8 @@
 // without a break (asked again every 20-40 s) and sheds extra tears from both eyes every few seconds; level 0 stops. Lacrima forgets crying on load, so the levels are kept in the co-save ('TEAR') and the repeats
 // resume after a load. Without Lacrima (no Lacrima.dll, or a Lacrima script without CryEx) TearsAvailable is false
 // and DOM_Actor uses its SlaveTats tattoos as before.
+// With the tears every level also puts our "Red Eyes <level>" SlaveTats face tattoo on her (reddened lids, no streaks;
+// UBE copy under slavetats\UBE), made by tools\gen_red_eyes.py; level 0 takes it off.
 namespace DOMFW::Tears
 {
 	void Probe();  // kDataLoaded, main thread: is Lacrima there (DLL + script with CryEx)?

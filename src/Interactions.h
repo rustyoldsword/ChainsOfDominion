@@ -14,7 +14,8 @@ namespace CoD::Interactions
 	void OnGame();   // new game / load: per-captive hit state and the victim are cleared
 
 	// --- orders, as the dialogue, the hotkeys and the slave panel give them (captives with a mind) -----------------
-	void Punish(RE::Actor* a_slave, RE::Actor* a_abuser, const std::string& a_reason, const std::string& a_type);  // "" = DoM's defaults
+	// "" = DoM's defaults; a_tag: the sex tags of a "rape" punishment
+	void Punish(RE::Actor* a_slave, RE::Actor* a_abuser, const std::string& a_reason, const std::string& a_type, const std::string& a_tag = {});
 	void Praise(RE::Actor* a_slave, RE::Actor* a_abuser, const std::string& a_reason, const std::string& a_type);
 	void Scold(RE::Actor* a_slave, RE::Actor* a_abuser, const std::string& a_reason);
 	void Threaten(RE::Actor* a_slave, RE::Actor* a_abuser, const std::string& a_reason);  // "" = her next punishment reason

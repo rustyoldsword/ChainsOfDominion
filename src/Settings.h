@@ -16,6 +16,7 @@ namespace CoD::Settings
 		std::string page, section, label, info;
 		std::string type;     // bool | int | float | key | string | color
 		std::string global;   // EditorID of the GlobalVariable that mirrors it, or empty
+		bool        invert{ false };  // bool whose global holds the opposite (DoM's DOM_DeactivateDialogue* behind "Activate" toggles)
 		std::string dropped;  // reason the feature does not exist here (hidden from the menu)
 		double      def{ 0.0 }, value{ 0.0 };
 		double      min{ 0.0 }, max{ 0.0 }, step{ 0.0 };
@@ -37,4 +38,8 @@ namespace CoD::Settings
 	[[nodiscard]] int         Int(std::string_view a_key);
 	[[nodiscard]] std::string Text(std::string_view a_key);
 	void                      Set(std::string_view a_key, double a_value);  // any thread; saved, global pushed on the main thread
+
+	// what the original MCM did right after a toggle (DOMCore.RegisterSpells() and the like): run on the main thread
+	// after Set() changed the value. Register at kDataLoaded, before the menu can be opened.
+	void OnChange(std::string_view a_key, std::function<void()> a_action);
 }

@@ -25,16 +25,17 @@ namespace DOMFW::Acheron
 		{
 			const char* id;
 			const char* name;
+			const char* icon;  // relative to Interface\Acheron (tools\gen_acheron_icons.py); empty shows "NO IMG"
 			Choice      choice;
 			bool        amputator;
 		};
 		// (the sack and hiring options come back with their features)
 		constexpr std::array<Option, 5> kOptions{ {
-			{ "COD_Enslave", "Enslave", Choice::kEnslave, false },
-			{ "COD_TieUp", "Tie Up", Choice::kTieUp, false },
-			{ "COD_Prosthetics", "Recover with Prosthetics", Choice::kProsthetics, true },
-			{ "COD_Regrow", "Regrow Limbs", Choice::kRegrow, true },
-			{ "COD_CutLimb", "Cut Off a Limb", Choice::kCut, true },
+			{ "COD_Enslave", "Enslave", "cod_enslave.dds", Choice::kEnslave, false },
+			{ "COD_TieUp", "Tie Up", "cod_tieup.dds", Choice::kTieUp, false },
+			{ "COD_Prosthetics", "Recover with Prosthetics", "cod_prosthetics.dds", Choice::kProsthetics, true },
+			{ "COD_Regrow", "Regrow Limbs", "cod_regrow.dds", Choice::kRegrow, true },
+			{ "COD_CutLimb", "Cut Off a Limb", "cod_cutlimb.dds", Choice::kCut, true },
 		} };
 
 		std::mutex                              g_lock;
@@ -111,7 +112,7 @@ namespace DOMFW::Acheron
 					continue;
 				}
 				// AddOption gives -1 when the save already has the option (Acheron keeps them in its co-save): then ask
-				std::string id = option.id, name = option.name, icon = "", conditions = "";
+				std::string id = option.id, name = option.name, icon = option.icon, conditions = "";
 				Static("AddOption", Then([option](const RE::BSScript::Variable& a_result) {
 					const auto added = a_result.IsInt() ? a_result.GetSInt() : -1;
 					if (added >= 0) {

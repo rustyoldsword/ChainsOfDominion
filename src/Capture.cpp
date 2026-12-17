@@ -2,7 +2,9 @@
 
 #include "Animator.h"
 #include "Captivity.h"
+#include "CoreKeys.h"
 #include "Forms.h"
+#include "Sex.h"
 #include "Input.h"
 #include "Personality.h"
 #include "Registry.h"
@@ -293,11 +295,17 @@ namespace CoD::Capture
 			Outcome(ok, ok ? "captured" : "could not be enslaved");
 		}
 
-		void OnKey(bool)
+		void OnKey(bool a_modifier)
 		{
 			auto* pick = RE::CrosshairPickData::GetSingleton();
 			auto  ref = pick ? pick->GetActiveTarget().get() : nullptr;
 			auto* target = ref ? ref->As<RE::Actor>() : nullptr;
+			if (a_modifier) {  // DoM's abduction key with the modifier: DOMDoFavor (as the favor key without it)
+				if (!Sex::IsAnimating(RE::PlayerCharacter::GetSingleton())) {
+					CoreKeys::Favor(target);
+				}
+				return;
+			}
 			if (target) {
 				Try(target);
 			}
@@ -333,7 +341,13 @@ namespace CoD::Capture
 			std::scoped_lock lock(g_lock);
 			g_attempt.reset();
 		}
-		g_controlsHeld = false;
+		// a load in the middle of a capture: the attempt is gone, so its safety release never comes - give the player's
+		// movement back here (it only forgot that it held it, 16.12)
+		if (g_controlsHeld.exchange(false)) {
+			if (auto* map = RE::ControlMap::GetSingleton()) {
+				map->ToggleControls(RE::ControlMap::UEFlag::kMovement, true, false);
+			}
+		}
 	}
 
 	bool InProgress()

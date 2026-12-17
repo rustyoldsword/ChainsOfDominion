@@ -1,5 +1,7 @@
 #include "Clothes.h"
 
+#include "ActorAlias.h"
+#include "Animations.h"
 #include "Captivity.h"
 #include "Devices.h"
 #include "Pah.h"
@@ -103,7 +105,7 @@ namespace CoD::Clothes
 		// Mind::AcceptsNakedOrder (WillObey(2,-15,2), naivety, humiliation), Interact_Strip Mind::StartUndressing,
 		// TryEquipInventory / TryWearClothes Mind::TryWearClothes (a naked slave that dares to dress).
 
-		bool IsRunningAway(RE::Actor*) { return false; }  // DoM's running_away state (escape) is not ported
+		bool IsRunningAway(RE::Actor* a_actor) { return ActorAlias::IsRunningAway(a_actor); }  // A 19510 is_running_away (was a stub "not ported" returning false after the escape was ported, 16.12)
 
 		bool IsHumanoid(RE::Actor* a_actor)  // DOM_Actor.actorType == 0
 		{
@@ -113,6 +115,11 @@ namespace CoD::Clothes
 
 		bool CanMove(RE::Actor* a_actor)  // DOM_Actor.canMove: false in every held state
 		{
+			// A 170-205: also not in any scene (a SexLab scene another mod started stripped her: no re-dressing in it),
+			// not passed out, not sleeping - the held-state list alone lost those (16.12)
+			if (!ActorAlias::CanMove(a_actor)) {
+				return false;
+			}
 			const auto* person = Registry::Find(a_actor);
 			if (!person) {
 				return true;
@@ -135,10 +142,58 @@ namespace CoD::Clothes
 		using namespace Gear;  // Items.h: keywords, item types, inventory, equip, values
 
 		// ---- E 1780 / 1797 / 1771 / 2123-2316 -------------------------------------------------------------------
+		// The New Gentleman's own service armor (TNG_GenitalCover, slot 52) carries its TNG_Ignored keyword; TNG puts it
+		// on and takes it off itself. Not in DoM, fixed here: being slot 52 with no clothing keyword it read as pubic
+		// hair (ProcessItemSpecial), so every equip pass and strip forced it back on and hid the slave's genitals for good
+		// (Jervar, 08.12). Such a piece is ignored and never special - the wardrobe leaves it to TNG.
+		bool IsTngServiceItem(RE::TESForm* a_form) { return HasKw(a_form, "TNG_Ignored"); }
+
+		// TNG equips its cover when a covering piece goes on and removes it only from the unequip event of the last
+		// covering piece. A slave stripped by the wardrobe (RemoveItem straight out of the inventory) kept the cover and
+		// with it a hidden penis for good (Jervar 08.12, Skulvar 15.12: only a ring and the neck chain worn, cover on).
+		// TNG's own rule (Core::UpdateBlock / Util::IsCovering, TNG 4.2.7) is applied after every wardrobe pass: the
+		// cover goes when nothing worn covers - TNG_Covering, or TNG_RevealingOnlyWomen on a man / OnlyMen on a woman.
+		// A piece still flagged worn while its unequip is queued counts as covering, so nothing is removed early.
+		bool IsTngCovering(RE::TESForm* a_form, bool a_female)
+		{
+			return HasKw(a_form, "TNG_Covering") || (!a_female && HasKw(a_form, "TNG_RevealingOnlyWomen")) ||
+			       (a_female && HasKw(a_form, "TNG_RevealingOnlyMen"));
+		}
+
+		void DropStaleTngCover(RE::Actor* a_actor, const char* a_why)
+		{
+			static auto* const cover = RE::TESDataHandler::GetSingleton()->LookupForm<RE::TESObjectARMO>(0xAFF, "TheNewGentleman.esp");
+			const auto* base = a_actor ? a_actor->GetActorBase() : nullptr;
+			if (!cover || !base) {
+				return;
+			}
+			const bool    female = base->IsFemale();
+			std::int32_t  coverCount = 0;
+			bool          coverWorn = false, covered = false;
+			for (auto& [object, data] : a_actor->GetInventory([](RE::TESBoundObject& a_obj) { return a_obj.IsArmor(); })) {
+				if (data.first <= 0) {
+					continue;
+				}
+				if (object == cover) {
+					coverCount = data.first;
+					coverWorn = data.second && data.second->IsWorn();
+				} else if (data.second && data.second->IsWorn() && IsTngCovering(object, female)) {
+					covered = true;
+				}
+			}
+			if (coverWorn && !covered) {
+				a_actor->RemoveItem(cover, coverCount, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+				logger::info("clothes: {} {:08X} - TNG cover removed, nothing worn covers ({})", Name(a_actor), a_actor->GetFormID(), a_why);
+			}
+		}
+
 		bool ProcessItemIgnore(RE::TESForm* a_form)
 		{
 			if (!IsArmor(a_form)) {
 				return false;
+			}
+			if (IsTngServiceItem(a_form)) {
+				return true;
 			}
 			const auto name = FormName(a_form);
 			return Contains(name, "OBody Nude") || name.empty();
@@ -164,7 +219,7 @@ namespace CoD::Clothes
 		bool ProcessItemSpecial(RE::TESForm* a_form)
 		{
 			auto* armor = Armo(a_form);
-			if (!armor) {
+			if (!armor || IsTngServiceItem(armor)) {
 				return false;
 			}
 			if (IsWig(armor)) {
@@ -751,7 +806,7 @@ namespace CoD::Clothes
 		// ------------------------------------------------------------------------------------ animations
 		void Anim(RE::Actor* a_actor, std::string_view a_event)
 		{
-			if (a_actor && Captivity::AnimationAllowed(a_actor, a_event)) {
+			if (a_actor && Animations::Allowed(a_actor, a_event) && Captivity::AnimationAllowed(a_actor, a_event)) {
 				a_actor->NotifyAnimationGraph(RE::BSFixedString(a_event));
 			}
 		}
@@ -1280,6 +1335,7 @@ namespace CoD::Clothes
 			const bool naked = IsNaked(a_actor);
 			logger::info("clothes: {} {:08X} equip pass ({}): naked order {}, armor {}, weapons {} -> naked {}, items 0x{:02X}", Name(a_actor), a_actor->GetFormID(),
 				a_why, flags.naked, flags.armor, flags.weapons, naked, bits);
+			DropStaleTngCover(a_actor, a_why);
 			if (a_pass == Pass::Order && a_anim && IsHumanoid(a_actor) && !IsRunningAway(a_actor) && !flags.naked && wasNaked) {  // A 5517
 				Order(naked ? Name(a_actor) + " could use some clothes" : Name(a_actor) + " hastily puts " + Possessive(a_actor) + " clothes back on");
 			}
@@ -1302,6 +1358,7 @@ namespace CoD::Clothes
 			ApplyEquipmentEffects(a_actor);
 			const bool naked = IsNaked(a_actor);
 			logger::info("clothes: {} {:08X} forced equip pass ({}) -> naked {}, items 0x{:02X}", Name(a_actor), a_actor->GetFormID(), a_why, naked, bits);
+			DropStaleTngCover(a_actor, a_why);
 			if (IsHumanoid(a_actor) && !a_msg.empty() && ShouldBeNaked(a_actor) && !naked && wasNaked) {  // A 5505
 				Mind::SetNextPunishmentReasonForceMessage(a_actor, 2, a_msg);  // "covering self"
 			}
@@ -1619,6 +1676,7 @@ namespace CoD::Clothes
 			}
 			StartUndressingForced(a_actor, a_abuser);
 			StripAndDrop(a_actor, a_abuser, kEverything, a_all);
+			DropStaleTngCover(a_actor, "ripped off");
 			logger::info("clothes: {} {:08X} ripped off{} by {:08X} -> naked {}", Name(a_actor), a_actor->GetFormID(), a_all ? " (everything)" : "",
 				a_abuser ? a_abuser->GetFormID() : 0, IsNaked(a_actor));
 		}

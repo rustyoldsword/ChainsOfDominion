@@ -1,6 +1,7 @@
 #include "Mind.h"
 #include "MindState.h"
 
+#include "Animations.h"
 #include "Animator.h"
 #include "Bathing.h"
 #include "Captivity.h"
@@ -1674,7 +1675,7 @@ namespace CoD::Mind
 		} else {
 			the_anim = Animator::PoseFromList("DOMIdleFemaleAroused", index, "DOMBilly_b_fmast3_A1_S5");
 		}
-		if (!the_anim.empty() && Captivity::AnimationAllowed(akRef, the_anim)) {
+		if (!the_anim.empty() && Animations::Allowed(akRef, the_anim) && Captivity::AnimationAllowed(akRef, the_anim)) {
 			akRef->NotifyAnimationGraph(the_anim);
 		}
 	}

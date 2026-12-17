@@ -336,7 +336,9 @@ namespace CoD::ActorAlias
 				Captivity::TieStranger(a, false);
 			}
 		});
-		I("CheckRunningAway", [](C& c) { if (auto* a = c.Arg<RE::Actor*>(0); IsRunningAway(a)) { EnterFollowPlayerOrTrainer(a); } });
+		// DoM bug, fixed: a caught runaway stayed out of the player-ally / prisoner factions the call for help took away
+		// (TurnOnCrime), so she stayed hostile and could not be talked to; the crime faction is turned off on capture
+		I("CheckRunningAway", [](C& c) { CatchRunaway(c.Arg<RE::Actor*>(0)); });
 		I("ActorIsInCity", [](C& c) {
 			auto* a = c.Arg<RE::Actor*>(0);
 			auto* loc = a ? a->GetCurrentLocation() : nullptr;
@@ -391,7 +393,7 @@ namespace CoD::ActorAlias
 		});
 		I("PlayIdleReset", [](C& c) { if (auto* a = c.Arg<RE::Actor*>(0)) { IsCaptive(a) ? ResetPose(a) : Anim(a, "IdleForceDefaultState"); } });
 		I("CheckActorForAnimation", [](C& c) { if (auto* a = c.Arg<RE::Actor*>(0)) { Calm(a); } });
-		I("CanAnimateActor", [](C& c) { auto* a = c.Arg<RE::Actor*>(0); c.Return(a && a->Is3DLoaded() && !Animator::Busy(a) && !Registry::In(a, "DOMAnimatingFaction")); });
+		I("CanAnimateActor", [](C& c) { auto* a = c.Arg<RE::Actor*>(0); c.Return(a && a->Is3DLoaded() && !ActorAlias::SceneBusy(a)); });
 		I("HudNotification", [](C& c) { CoD::Notify(c.Arg<std::string>(0)); });
 		I("SendNotificationOrder", [](C& c) {
 			auto* m = MindOf(c.Arg<RE::Actor*>(0));

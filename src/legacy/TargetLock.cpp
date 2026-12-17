@@ -14,11 +14,27 @@ namespace DOMFW::TargetLock
 		bool              g_held{ false };
 		std::uint32_t     g_generation{ 0 };
 		Clock::time_point g_since;
+		std::atomic_bool  g_available{ false };  // Probe found TrueDirectionalMovement.ToggleDisableTargetLock
+
+		bool HasGlobalFunction(RE::BSScript::Internal::VirtualMachine* a_vm, const char* a_script, std::string_view a_function)
+		{
+			RE::BSTSmartPointer<RE::BSScript::ObjectTypeInfo> info;
+			if (!a_vm->GetScriptObjectType(a_script, info) || !info) {
+				return false;
+			}
+			auto* funcs = info->GetGlobalFuncIter();
+			for (std::uint32_t i = 0; funcs && i < info->GetNumGlobalFuncs(); ++i) {
+				if (funcs[i].func && std::string_view(funcs[i].func->GetName().c_str()) == a_function) {
+					return true;
+				}
+			}
+			return false;
+		}
 
 		bool Toggle(bool a_disable)
 		{
 			auto* vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
-			if (!vm) {
+			if (!vm || !g_available) {
 				return false;
 			}
 			RE::BSFixedString mod{ "ChainsOfDominion" };
@@ -26,6 +42,22 @@ namespace DOMFW::TargetLock
 			RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> none;
 			return vm->DispatchStaticCall("TrueDirectionalMovement", "ToggleDisableTargetLock",
 				RE::MakeFunctionArguments(std::move(mod), std::move(disable)), none);
+		}
+	}
+
+	void Probe()
+	{
+		const bool dll = GetModuleHandleW(L"TrueDirectionalMovement.dll") != nullptr;
+		auto*      vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
+		const bool found = dll && vm && HasGlobalFunction(vm, "TrueDirectionalMovement", "ToggleDisableTargetLock");
+		g_available = found;
+		if (found) {
+			logger::info("target lock: TDM found (ToggleDisableTargetLock) - its lock is released during a capture");
+		} else if (dll) {
+			logger::warn("target lock: TDM found without ToggleDisableTargetLock (older than 2.2.7) - its lock is left alone during a "
+						 "capture; update TDM to 2.2.7 or newer");
+		} else {
+			logger::info("target lock: TDM not installed");
 		}
 	}
 

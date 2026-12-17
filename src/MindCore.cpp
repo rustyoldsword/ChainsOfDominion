@@ -1,5 +1,6 @@
 #include "MindState.h"
 
+#include "Animations.h"
 #include "Diary.h"
 #include "DiaryState.h"
 #include "Forms.h"
@@ -2209,7 +2210,7 @@ namespace CoD::Mind
 			return;
 		}
 		SetBoolFaction("DOMIsWalkingOnFour", value);
-		if (!value && akRef) {
+		if (!value && akRef && Animations::Allowed(akRef, "IdleForceDefaultState")) {
 			akRef->NotifyAnimationGraph("IdleForceDefaultState");
 		}
 	}

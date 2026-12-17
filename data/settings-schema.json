@@ -1592,7 +1592,7 @@
 "owner": "DOM_PlayerAlias",
 "member": "playerLedgerToggle",
 "type": "bool",
-"default": 1
+"default": 0
 },
 {
 "key": "PlayerDiaryToggle",
@@ -3575,7 +3575,8 @@
 "owner": "DOM_Core",
 "member": "oppositeSexToggle",
 "type": "bool",
-"default": 1
+"default": 1,
+"global": "DOM_OppositeSexTopics"
 },
 {
 "key": "SameSexToggle",
@@ -3586,7 +3587,8 @@
 "owner": "DOM_Core",
 "member": "sameSexToggle",
 "type": "bool",
-"default": 0
+"default": 0,
+"global": "DOM_SameSexTopics"
 },
 {
 "key": "AllowSlavesGear",
@@ -3973,7 +3975,9 @@
 "owner": "DOM_MCM",
 "member": "activateDialogueFollow",
 "type": "bool",
-"default": 1
+"default": 1,
+"global": "DOM_DeactivateDialogueFollow",
+"invert": true
 },
 {
 "key": "ActivateDialogueForNPC",
@@ -3984,7 +3988,9 @@
 "owner": "DOM_MCM",
 "member": "activateDialogueForNPC",
 "type": "bool",
-"default": 1
+"default": 0,
+"global": "DOM_DeactivateDialogueForNPC",
+"invert": true
 },
 {
 "key": "ActivateDialogueForDOM",
@@ -3995,7 +4001,9 @@
 "owner": "DOM_MCM",
 "member": "activateDialogueForDOM",
 "type": "bool",
-"default": 1
+"default": 1,
+"global": "DOM_DeactivateDialogueForDOM",
+"invert": true
 },
 {
 "key": "ActivateCombatAbduction",

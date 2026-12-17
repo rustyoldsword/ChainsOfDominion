@@ -636,9 +636,7 @@ namespace CoD::Drinks
 			return;
 		}
 		if (IsCaptive(a_target)) {
-			if (IsRunningAway(a_target)) {
-				return;  // I 3069 CheckRunningAway: she is caught first (the runaway state ends on its own)
-			}
+			CatchRunaway(a_target);  // I 3069 CheckRunningAway: she is caught first (the port returned here and the drink did nothing, 16.12)
 			if (a_type == "alcohol") {
 				OfferAlcohol(a_target);
 			} else if (a_type == "narcotic") {
@@ -669,7 +667,8 @@ namespace CoD::Drinks
 		if (!a_start && CanMove(a_actor)) {
 			Calm(a_actor);  // A 8414 CalmActorFast
 		}
-		if (auto* idle = Forms::PropAs<RE::TESIdleForm>("DOM_Core", a_start ? "IdleDrunkStart" : "IdleDrunkStop")) {
+		const char* name = a_start ? "IdleDrunkStart" : "IdleDrunkStop";
+		if (auto* idle = Forms::PropAs<RE::TESIdleForm>("DOM_Core", name); idle && Animations::Allowed(a_actor, name)) {
 			Pap(a_actor, "PlayIdle", idle);
 		}
 	}

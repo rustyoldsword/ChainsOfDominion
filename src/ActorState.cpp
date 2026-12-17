@@ -1,11 +1,14 @@
 #include "ActorInternal.h"
 
+#include "Animations.h"
+#include "Animator.h"
 #include "Api.h"
 #include "Captivity.h"
 #include "Clothes.h"
 #include "Devices.h"
 #include "Forms.h"
 #include "Settings.h"
+#include "Sex.h"
 
 // DOM_Actor's alias state, its two update loops and its engine events (contract: docs-actor-contract.md section 1).
 // The DoM state machine (one Papyrus state per behaviour string) is one State per captive here; Captivity's
@@ -52,7 +55,10 @@ namespace CoD::ActorAlias
 				if (auto* m = MindOf(a_actor); m && m->IsPassedOut()) {
 					return true;
 				}
-				if (Registry::In(a_actor, "DOMAnimatingFaction")) {
+				// A 136 canAnimateSexlab reads DOMSexlab.IsAnimating: a SexLab / OStim scene started by another mod
+				// gives no DOMAnimatingFaction, and a slave ran away from the player in the middle of one (16.12)
+				// (not SceneBusy: the setter read canAnimateSexlab only - DoM sets behaviours from inside its own animations)
+				if (Sex::IsAnimating(a_actor)) {
 					return true;
 				}
 			}
@@ -526,17 +532,21 @@ namespace CoD::ActorAlias
 
 	void Anim(RE::Actor* a_actor, std::string_view a_event)
 	{
-		if (a_actor && !a_event.empty() && Captivity::AnimationAllowed(a_actor, a_event)) {
+		if (a_actor && !a_event.empty() && Animations::Allowed(a_actor, a_event) && Captivity::AnimationAllowed(a_actor, a_event)) {
 			a_actor->NotifyAnimationGraph(RE::BSFixedString(a_event));
 		}
 	}
 
-	void Calm(RE::Actor* a_actor)
+	void Calm(RE::Actor* a_actor)  // U 216 CalmActorFast
 	{
 		if (a_actor) {
 			a_actor->StopAlarmOnActor();
 			if (a_actor->IsInCombat()) {
 				a_actor->StopCombat();
+			}
+			// U 225 SheatheWeapon: a subdued runaway kept her weapon drawn (16.12)
+			if (const auto* state = a_actor->AsActorState(); state && state->IsWeaponDrawn()) {
+				a_actor->DrawWeaponMagicHands(false);
 			}
 		}
 	}
@@ -656,7 +666,19 @@ namespace CoD::ActorAlias
 		return st == State::None ? std::string{} : std::string(Name(st));
 	}
 
-	bool CanMove(RE::Actor* a_actor)  // A 13-195 canMove getter: not held, not in a scene, not asleep / mounted
+	bool SceneBusy(RE::Actor* a_actor)
+	{
+		return a_actor && (Registry::In(a_actor, "DOMAnimatingFaction") || Sex::IsAnimating(a_actor) || Animator::Busy(a_actor));
+	}
+
+	bool CanAnimate(RE::Actor* a_actor)
+	{
+		return a_actor && a_actor->Is3DLoaded() && !a_actor->IsOnMount() && !SceneBusy(a_actor);
+	}
+
+	// A 170-205 canMove getter: not held, not in any scene (canAnimateLocal / canAnimateSexlab - the SexLab half was
+	// lost in the port, 16.12), not sleeping at any stage (GetSleepState != 0), not mounted, not passed out
+	bool CanMove(RE::Actor* a_actor)
 	{
 		if (!a_actor) {
 			return false;
@@ -669,11 +691,14 @@ namespace CoD::ActorAlias
 				return false;
 			}
 		}
-		if (HeldState(StateOf(a_actor)) || Registry::In(a_actor, "DOMAnimatingFaction") || a_actor->IsOnMount()) {
+		if (HeldState(StateOf(a_actor)) || SceneBusy(a_actor) || a_actor->IsOnMount()) {
+			return false;
+		}
+		if (auto* m = MindOf(a_actor); m && m->IsPassedOut()) {
 			return false;
 		}
 		const auto* state = a_actor->AsActorState();
-		return !(state && state->GetSitSleepState() == RE::SIT_SLEEP_STATE::kIsSleeping);
+		return !(state && state->GetSitSleepState() >= RE::SIT_SLEEP_STATE::kWantToSleep);
 	}
 
 	bool IsOnDuty(RE::Actor* a_actor) { return IsDuty(StateOf(a_actor)); }

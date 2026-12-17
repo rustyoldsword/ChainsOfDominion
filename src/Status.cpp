@@ -74,26 +74,6 @@ namespace CoD::Status
 				ui::PopID();
 			}
 		}
-
-		void __stdcall RenderPorting()
-		{
-			namespace ui = ImGuiMCP;
-			const auto stats = Shim::GetStats();
-			ui::TextWrapped("Chains of Dominion runs Diary of Mine's content with native code. %d script functions are bound; %d have native code, "
-							"%d are handled another way. The rest answer with a default value until they are ported. Verified live on loaded scripts: %d.",
-				static_cast<int>(stats.bound), static_cast<int>(stats.handled), static_cast<int>(stats.quiet), static_cast<int>(stats.live));
-			ui::Separator();
-			const auto list = Shim::Unported();
-			ui::Text("Called this session and not ported yet: %d", static_cast<int>(list.size()));
-			if (ui::Button("Write the list to the log folder")) {
-				Shim::WriteReport();
-			}
-			ui::BeginChild("cod_unported", ImGuiMCP::ImVec2(0, 0));
-			for (const auto& [name, calls] : list) {
-				ui::Text("%6u  %s", calls, name.c_str());
-			}
-			ui::EndChild();
-		}
 	}
 
 	void Refresh()
@@ -119,6 +99,5 @@ namespace CoD::Status
 	void InstallMenu()
 	{
 		Menu::AddPage("Captives", RenderCaptives);
-		Menu::AddPage("Porting status", RenderPorting);
 	}
 }

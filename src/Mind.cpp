@@ -3,6 +3,7 @@
 #include "ActorAlias.h"
 #include "MindState.h"
 
+#include "Animations.h"
 #include "Animator.h"
 #include "Bathing.h"
 #include "Captivity.h"
@@ -283,7 +284,7 @@ namespace CoD::Mind
 
 		void PlayIdle(RE::Actor* a_actor, std::string_view a_property)  // akRef.PlayIdle(DOM01.<idle>)
 		{
-			if (auto* idle = Forms::PropAs<RE::TESIdleForm>("DOM_Core", a_property)) {
+			if (auto* idle = Forms::PropAs<RE::TESIdleForm>("DOM_Core", a_property); idle && Animations::Allowed(a_actor, a_property)) {
 				Pap(a_actor, "PlayIdle", std::move(idle));
 			}
 		}
@@ -958,7 +959,8 @@ namespace CoD::Mind
 		}
 	}
 
-	bool Mind::aa_canIdle() const { return !InFaction("DOMIdleNotAllowed"); }
+	// DOM_Actor.canIdle (A 128): DoM also refused while SexLab animated the actor (canIdleSexlab, DOMAnimatingFaction)
+	bool Mind::aa_canIdle() const { return !InFaction("DOMIdleNotAllowed") && (!akRef || Animations::Allowed(akRef, "idle")); }
 	bool Mind::aa_canMove() const { return akRef && !Held(akRef) && ActorAlias::CanMove(akRef); }
 	bool Mind::aa_canRunAway() const { return ActorAlias::CanRunAway(akRef); }
 	bool Mind::aa_is_moving() const
@@ -1051,8 +1053,8 @@ namespace CoD::Mind
 			return false;
 		}
 		// DoM's cover poses are fixed full-body idles: a slave who then follows the player slid along with her legs still
-		// (owner, 04.12). With Dynamic Feminine Female Modesty a woman is covered by that mod, standing and walking: her
-		// own idle is cleared so its animations play
+		// (owner, 04.12; a man too, 08.12). Where an OAR modesty set covers the slave's sex standing and walking (women:
+		// ours or Dynamic Feminine Female Modesty; men: ours, naked_male), the idle is cleared so the set plays
 		if (Animator::ModestyCovers(akRef)) {
 			aa_IdleEvent("IdleForceDefaultState");
 			return true;
@@ -1092,7 +1094,7 @@ namespace CoD::Mind
 	void Mind::aa_Anim_PleaseStop() { ActorAlias::PleaseStop(akRef); }
 	void Mind::aa_Anim_Salute()  // A 8878: Debug.SendAnimationEvent(akRef, DOM01.salutePose) - DOM_Core 420 default, no setting
 	{
-		if (aa_canIdle() && akRef && Captivity::AnimationAllowed(akRef, "IdleHandsBehindBack")) {
+		if (aa_canIdle() && akRef && Animations::Allowed(akRef, "IdleHandsBehindBack") && Captivity::AnimationAllowed(akRef, "IdleHandsBehindBack")) {
 			akRef->NotifyAnimationGraph("IdleHandsBehindBack");
 		}
 	}
@@ -1127,7 +1129,7 @@ namespace CoD::Mind
 
 	void Mind::aa_IdleEvent(std::string_view a_event)  // A 7864 Anim_IdleByString: Debug.SendAnimationEvent when canIdle
 	{
-		if (akRef && aa_canIdle() && !a_event.empty() && Captivity::AnimationAllowed(akRef, a_event)) {
+		if (akRef && aa_canIdle() && !a_event.empty() && Animations::Allowed(akRef, a_event) && Captivity::AnimationAllowed(akRef, a_event)) {
 			akRef->NotifyAnimationGraph(RE::BSFixedString(a_event));
 		}
 	}

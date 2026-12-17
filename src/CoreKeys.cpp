@@ -1,6 +1,7 @@
 #include "CoreKeys.h"
 
 #include "ActorAlias.h"
+#include "Animations.h"
 #include "Animator.h"
 #include "Captivity.h"
 #include "Clothes.h"
@@ -779,7 +780,7 @@ namespace CoD::CoreKeys
 			Notification(a, name + " gives a hug to player");
 			Util::CalmActorFast(a);
 			Util::CalmActorFast(Player());
-			if (auto* hug = Forms::PropAs<RE::TESIdleForm>("DOM_Core", "pa_HugA")) {
+			if (auto* hug = Forms::PropAs<RE::TESIdleForm>("DOM_Core", "pa_HugA"); hug && Animations::Allowed(a, "pa_HugA") && Animations::Allowed(Player(), "pa_HugA")) {
 				RE::Actor* player = Player();
 				Vm::CallNative(a, "PlayIdleWithTarget", Vm::Callback{}, hug, static_cast<RE::TESObjectREFR*>(player));
 			}
@@ -1100,7 +1101,7 @@ namespace CoD::CoreKeys
 
 		void AggressorAnim(RE::Actor* a, const std::string& a_anim)  // K 10453 Anim_AggressorByString
 		{
-			if (!a) {
+			if (!a || !Animations::Allowed(a, a_anim)) {
 				return;
 			}
 			if (a->IsPlayerRef()) {
@@ -1123,6 +1124,8 @@ namespace CoD::CoreKeys
 
 		void AggressorReset(RE::Actor* a)  // K 10476
 		{
+			// always released: the 2 s release of AggressorTieUpAnim must not be lost if a scene took the actor meanwhile
+			// (SexLab restores SetRestrained, not SetDontMove; OStim restores neither) - no animation event is sent here
 			if (a && !a->IsPlayerRef()) {
 				SetRestrained(a, false);
 			}
@@ -1131,11 +1134,14 @@ namespace CoD::CoreKeys
 		// K 10488 / 10498: the binding (lockpick idle) or cutting animation, released after 2 s
 		void AggressorTieUpAnim(RE::Actor* a, bool a_untie)
 		{
-			if (!a || (a->IsPlayerRef() && !Toggle("DoAnimPlayerTieup"))) {
+			const char* anim = a_untie ? "BoundStandingCutNPC" : "IdleLockpick";
+			// in a scene neither the animation nor the restrain / release around it (SetRestrained(false) would free an
+			// actor the scene holds)
+			if (!a || (a->IsPlayerRef() && !Toggle("DoAnimPlayerTieup")) || !Animations::Allowed(a, anim)) {
 				return;
 			}
 			Util::CalmActorFast(a);
-			AggressorAnim(a, a_untie ? "BoundStandingCutNPC" : "IdleLockpick");
+			AggressorAnim(a, anim);
 			const auto id = a->GetFormID();
 			After(2000ms, [id] { AggressorReset(ActorById(id)); });
 		}
@@ -1149,7 +1155,9 @@ namespace CoD::CoreKeys
 				const char* key = a_type == 1 ? "DOMTiedUpKneeling" : a_type == 2 ? "DOMTiedUpInBed" : "DOMTiedUpLaying";
 				a_pose = Animator::PoseFromList(key, -1, a_type == 2 ? "DOMZapBedTied" : a_type == 1 ? "DOMZapWriPose06" : "DOMZapWriPose14");
 			}
-			a->NotifyAnimationGraph(RE::BSFixedString(a_pose));
+			if (Animations::Allowed(a, a_pose)) {
+				a->NotifyAnimationGraph(RE::BSFixedString(a_pose));
+			}
 		}
 
 		void Knockout(RE::Actor* a)  // K 10508 AnimKnockout
@@ -1173,7 +1181,7 @@ namespace CoD::CoreKeys
 			for (std::size_t i = 0; i < anims.size(); ++i) {
 				const std::string anim = anims[i];
 				After(std::chrono::milliseconds(4000 * i), [id, anim] {
-					if (auto* t = ActorById(id)) {
+					if (auto* t = ActorById(id); t && Animations::Allowed(t, anim)) {
 						t->NotifyAnimationGraph(RE::BSFixedString(anim));
 					}
 				});
@@ -1842,7 +1850,9 @@ namespace CoD::CoreKeys
 
 		void NPCTrainingMenu(RE::Actor* a)
 		{
-			if (!a || a->IsChild()) {
+			// Deviation (owner, 09.12): DoM opened the training wheel (rape, sex, clothes, kiss, inspect, masturbate) on any
+			// NPC under the crosshair; it opens on slaves only, a free NPC is captured first
+			if (!a || a->IsChild() || !IsASlave(a)) {
 				return;
 			}
 			Show("DOMSlaveTrainingMessage", TrainingWheel(a), For(a, [](RE::Actor* t, int idx) {
@@ -2633,7 +2643,13 @@ namespace CoD::CoreKeys
 		}
 
 		std::string AddTag(const std::string& a_tags, const std::string& a_tag) { return a_tags.empty() ? a_tag : a_tags + "," + a_tag; }  // DOM_Util.AddTag
+		std::string WithKinks(const std::string& a_act) { return a_act.empty() ? g_extraTags : AddTag(g_extraTags, a_act); }  // the act + the kinky tags
 
+		// The kinky tags. DoM bug, fixed: each kink was a list of synonyms ("Doggy,Doggystyle", "Handjob,Hands",
+		// "Rough,Forced,Aggressive"...), but SexLab requires every tag given, so a kink only matched animations
+		// carrying all its synonyms ("Hands" is on none). One tag per kink now - the one most animation packs use.
+		// Port bug, fixed: the chosen tags were kept (g_extraTags, DOMSexlab.DefaultSexlabExtraTags) but never reached
+		// the scene; the sex and rape wheels now add them to the act (WithKinks).
 		std::string KnownKinkTags(RE::Actor* a)  // K 5207 FillKnownKinkTags
 		{
 			auto* m = MindOf(a);
@@ -2641,9 +2657,8 @@ namespace CoD::CoreKeys
 				return "";
 			}
 			std::string tags;
-			static constexpr std::pair<int, const char*> kinks[] = { { 53, "Doggy,Doggystyle" }, { 52, "Cowgirl,ReverseCowgirl" }, { 54, "Standing" },
-				{ 51, "Holding,Hugging" }, { 32, "Rough,Forced,Aggressive" }, { 33, "Bound,Tied" }, { 40, "Handjob,Hands" }, { 42, "Boobjob" }, { 44, "Creampie" },
-				{ 45, "Facial" }, { 46, "CumInMouth" }, { 41, "Footjob,Feet" }, { 49, "Fisting" } };
+			static constexpr std::pair<int, const char*> kinks[] = { { 53, "Doggy" }, { 52, "Cowgirl" }, { 54, "Standing" }, { 51, "Holding" }, { 32, "Rough" },
+				{ 33, "Bound" }, { 40, "Handjob" }, { 42, "Boobjob" }, { 44, "Creampie" }, { 45, "Facial" }, { 46, "CumInMouth" }, { 41, "Footjob" }, { 49, "Fisting" } };
 			for (const auto& [kink, tag] : kinks) {
 				if (m->HasKnownKink(kink)) {
 					tags = AddTag(tags, tag);
@@ -2669,7 +2684,7 @@ namespace CoD::CoreKeys
 			Set(w, 6, "Done ");
 			Set(w, 7, "More ");
 			Show("DOMSlaveKinkyMessage", w, For(a_alias, [a_aggro](RE::Actor* t, int idx) {
-				static constexpr const char* tags[] = { "Doggy,Doggystyle", "Cowgirl,ReverseCowgirl", "Standing", "Holding,Hugging", "Rough,Forced,Aggressive", "Bound,Tied" };
+				static constexpr const char* tags[] = { "Doggy", "Cowgirl", "Standing", "Holding", "Rough", "Bound" };  // one tag per kink: see KnownKinkTags
 				if (idx >= 0 && idx < 6) {
 					ExtraTags(AddTag(g_extraTags, tags[idx]));
 					Hud("Kink tags=" + g_extraTags);
@@ -2698,7 +2713,7 @@ namespace CoD::CoreKeys
 				Set(w, i++, t);
 			}
 			Show("DOMSlaveKinkyMessage", w, For(a_alias, [a_aggro](RE::Actor* t, int idx) {
-				static constexpr const char* tags[] = { "Handjob,Hands", "Boobjob", "Creampie", "Facial", "CumInMouth", "Footjob,Feet", "Fisting" };
+				static constexpr const char* tags[] = { "Handjob", "Boobjob", "Creampie", "Facial", "CumInMouth", "Footjob", "Fisting" };
 				if (idx >= 0 && idx < 7) {
 					ExtraTags(AddTag(g_extraTags, tags[idx]));
 					Hud("Kink tags=" + g_extraTags);
@@ -2725,41 +2740,43 @@ namespace CoD::CoreKeys
 		// the "with other slaves" options 4..7 of the sex and rape menus (K 5350-5393 / 5419-5463)
 		void SexWithOthers(RE::Actor* a, int a_choice, bool a_aggro)
 		{
-			const auto id = a->GetFormID();
+			const auto        id = a->GetFormID();
+			const std::string kinks = g_extraTags;  // the kinky choices, as the slave selection answers later
+			ExtraTags("");
 			if (a_choice == 4) {
-				SlaveSelect(a, a, [id, a_aggro](int i) {
+				SlaveSelect(a, a, [id, a_aggro, kinks](int i) {
 					auto* t = ActorById(id);
 					auto* s = SelectedAt(i);
 					if (!t || !s) {
 						return;
 					}
 					if (a_aggro) {
-						SexWithSelected(t, "StartPunishmentOn", { s }, { VS(""), VS("rape"), VS("") });
+						SexWithSelected(t, "StartPunishmentOn", { s }, { VS(""), VS("rape"), VS(kinks) });
 					} else {
-						SexWithSelected(t, "StartSexOnActor", { s }, { VS(""), VB(false) });
+						SexWithSelected(t, "StartSexOnActor", { s }, { VS(kinks), VB(false) });
 					}
 				});
 			} else if (a_choice == 5) {
-				SlaveSelect(a, a, [id, a_aggro](int i) {
+				SlaveSelect(a, a, [id, a_aggro, kinks](int i) {
 					auto* t = ActorById(id);
 					if (auto* s = SelectedAt(i); t && s) {
-						SexWithSelected(t, "StartSexOnActor3AAP", { s }, { VS(""), VB(a_aggro) });
+						SexWithSelected(t, "StartSexOnActor3AAP", { s }, { VS(kinks), VB(a_aggro) });
 					}
 				});
 			} else if (a_choice == 6 || a_choice == 7) {
 				const char* fn = a_choice == 6 ? "StartSexOnActor3AAA" : "StartSexOnActor4AAAP";
-				SlaveSelect(a, a, [id, a_aggro, fn](int i) {
+				SlaveSelect(a, a, [id, a_aggro, fn, kinks](int i) {
 					auto* t = ActorById(id);
 					auto* s1 = SelectedAt(i);
 					if (!t || !s1) {
 						return;
 					}
 					const auto id1 = s1->GetFormID();
-					SlaveSelect(t, t, [id, id1, a_aggro, fn](int j) {
+					SlaveSelect(t, t, [id, id1, a_aggro, fn, kinks](int j) {
 						auto* t2 = ActorById(id);
 						auto* x1 = ActorById(id1);
 						if (auto* x2 = SelectedAt(j); t2 && x1 && x2) {
-							SexWithSelected(t2, fn, { x1, x2 }, { VS(""), VB(a_aggro) });
+							SexWithSelected(t2, fn, { x1, x2 }, { VS(kinks), VB(a_aggro) });
 						}
 					}, { s1 });
 				});
@@ -2774,7 +2791,9 @@ namespace CoD::CoreKeys
 			Show("DOMSlaveSexMessage", SexWheel(a, true), For(a, [](RE::Actor* t, int idx) {
 				static constexpr const char* tags[] = { "Vaginal", "Oral", "Anal" };
 				if (idx >= 0 && idx <= 2) {
-					Interact("Interact_PunishWithTag", { V(t), VO(ActorScript(t)), V(Player()), VNone(), VS(""), VS("rape"), VS(tags[idx]) });
+					const std::string tag = WithKinks(tags[idx]);
+					ExtraTags("");  // used: the next wheel starts without them
+					Interact("Interact_PunishWithTag", { V(t), VO(ActorScript(t)), V(Player()), VNone(), VS(""), VS("rape"), VS(tag) });
 				} else if (idx == 3) {
 					KinkyMenu(t, true);
 				} else if (idx >= 4 && HasAlias(t)) {
@@ -2791,7 +2810,9 @@ namespace CoD::CoreKeys
 			Show("DOMSlaveSexMessage", SexWheel(a, false), For(a, [](RE::Actor* t, int idx) {
 				static constexpr const char* tags[] = { "Vaginal", "Oral", "Anal" };
 				if (idx >= 0 && idx <= 2) {
-					Interact("Interact_Sex", { V(t), VO(ActorScript(t)), V(Player()), VNone(), VS(tags[idx]), VB(false) });
+					const std::string tag = WithKinks(tags[idx]);
+					ExtraTags("");  // used: the next wheel starts without them
+					Interact("Interact_Sex", { V(t), VO(ActorScript(t)), V(Player()), VNone(), VS(tag), VB(false) });
 				} else if (idx == 3) {
 					KinkyMenu(t, false);
 				} else if (idx >= 4 && HasAlias(t)) {  // DoM bug, fixed: 4..7 called slot functions on a None alias (K 5420)
@@ -2943,14 +2964,18 @@ namespace CoD::CoreKeys
 					Set(w, i++, t);
 				}
 			}
-			Set(w, 6, "Re-equip inventory ");
-			Set(w, 7, "Equip no clothes ");
+			// Deviation (owner, 09.12): DoM offered to strip / re-dress any NPC here; only a slave is stripped or dressed
+			const bool slave = IsASlave(a);
+			if (slave) {
+				Set(w, 6, "Re-equip inventory ");
+				Set(w, 7, "Equip no clothes ");
+			}
 			Show("DOMNPCSexMessage", w, For(a, [](RE::Actor* t, int idx) {
 				if (idx >= 0 && idx <= 5) {
 					NPCSexWithSlaves(t, idx);
-				} else if (idx == 6) {
+				} else if (idx == 6 && IsASlave(t)) {
 					Keys("DOMDoNPCDressUp", { V(t) });
-				} else if (idx == 7) {
+				} else if (idx == 7 && IsASlave(t)) {
 					Keys("DOMDoNPCUnDress", { V(t) });
 				}
 			}));
@@ -4031,7 +4056,7 @@ namespace CoD::CoreKeys
 					}
 					DebugHud("Take out of bag " + Name(victim));
 					bool tieup = a_tieup || Rank(victim, "DOMActionTied") > 0;
-					if (a_animAbuser && (!abuser->IsPlayerRef() || Toggle("DoAnimPlayerTieup"))) {
+					if (a_animAbuser && (!abuser->IsPlayerRef() || Toggle("DoAnimPlayerTieup")) && Animations::Allowed(abuser, "DOMTyingUpAnim")) {
 						abuser->NotifyAnimationGraph("DOMTyingUpAnim");
 					}
 					SackCall(sack, "SetVictim", { VNone() });

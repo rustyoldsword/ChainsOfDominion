@@ -22,7 +22,16 @@ namespace CoD::ActorAlias
 
 	// --- read by the mind (Mind.cpp actor_alias.* hooks) and the panel ----------------------------------------------
 	[[nodiscard]] std::string StateName(RE::Actor* a_actor);  // DOM_Actor.behaviour of an extended state, "" otherwise
+	// A 136 canAnimateSexlab + canAnimateLocal: in any SexLab / OStim scene (also one another mod started), in a DoM
+	// scene or in a local (dual) animation. Every "not while she animates" guard goes through this one test.
+	[[nodiscard]] bool        SceneBusy(RE::Actor* a_actor);
+	[[nodiscard]] bool        CanAnimate(RE::Actor* a_actor); // A 149 canAnimate: 3D loaded, not mounted, !SceneBusy
 	[[nodiscard]] bool        CanMove(RE::Actor* a_actor);    // A 13 canMove (getter)
+	// I 424 CheckRunningAway: a runaway the player deals with (drink, bath, hose, sex, dialogue) is caught - no longer
+	// an enemy, she follows the player or her trainer again. Returns whether she was running away.
+	bool                      CatchRunaway(RE::Actor* a_actor);
+	void                      Subdue(RE::Actor* a_actor);  // A 3837 HandleAlarmOnHit: no longer an enemy, rivals calmed
+	void                      EnterFollowPlayerOrTrainer(RE::Actor* a_actor);  // A 6991
 	[[nodiscard]] bool        CanRunAway(RE::Actor* a_actor); // A 219 canRunAway
 	[[nodiscard]] bool        IsRunningAway(RE::Actor* a_actor);
 	[[nodiscard]] bool        IsStruggling(RE::Actor* a_actor);

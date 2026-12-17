@@ -7,6 +7,7 @@
 #include "Shim.h"
 #include "legacy/AcheronBridge.h"
 #include "legacy/Ragdoll.h"
+#include "legacy/TargetLock.h"
 #include "legacy/Tears.h"
 
 #include <random>
@@ -148,6 +149,7 @@ namespace CoD::Bridges
 		DOMFW::Ragdoll::Install();
 
 		DOMFW::Tears::Probe();
+		DOMFW::TargetLock::Probe();
 		DOMFW::Acheron::Configure({ Settings::Bool("AcheronMenuOptions"), Settings::Bool("AcheronCaptureMode") });
 		DOMFW::Acheron::Probe();
 	}

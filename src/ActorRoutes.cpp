@@ -85,7 +85,8 @@ namespace CoD::Rest::Detail
 			if (Settings::Bool("DualAnimToggle") && Animator::PlayScenes(a_victim, a_abductor, key, true, scenes)) {
 				return;
 			}
-			if (auto* idle = Forms::PropAs<RE::TESIdleForm>("DOM_Keys", a_kind == 0 ? "pa_DOMSleeper" : "pa_DOMOverwhelm")) {
+			const char* name = a_kind == 0 ? "pa_DOMSleeper" : "pa_DOMOverwhelm";
+			if (auto* idle = Forms::PropAs<RE::TESIdleForm>("DOM_Keys", name); idle && Animations::Allowed(a_victim, name) && Animations::Allowed(a_abductor, name)) {
 				Pap(a_victim, "PlayIdleWithTarget", idle, static_cast<RE::TESObjectREFR*>(a_abductor));
 			}
 		}
@@ -97,7 +98,7 @@ namespace CoD::Rest::Detail
 			}
 			Calm(a_actor);
 			Calm(a_hugger);
-			if (auto* idle = Forms::PropAs<RE::TESIdleForm>("DOM_Core", "pa_HugA")) {
+			if (auto* idle = Forms::PropAs<RE::TESIdleForm>("DOM_Core", "pa_HugA"); idle && Animations::Allowed(a_actor, "pa_HugA") && Animations::Allowed(a_hugger, "pa_HugA")) {
 				Pap(a_actor, "PlayIdleWithTarget", idle, static_cast<RE::TESObjectREFR*>(a_hugger));
 			}
 		}
@@ -595,7 +596,7 @@ namespace CoD::Rest::Detail
 				Answer(a, "No", CurrentTrainer(a));
 				return;
 			}
-			Interactions::Punish(victim, a, c.Arg<std::string>(1), c.Arg<std::string>(2));
+			Interactions::Punish(victim, a, c.Arg<std::string>(1), c.Arg<std::string>(2), c.Arg<std::string>(3));  // the tag (port bug, fixed: dropped)
 		});
 		// the trainee bookkeeping DoM's own loops ran (array refresh, re-checks after a load): the trainer / trainee links
 		// are the Slave fields, saved in 'ACTR' and checked by ActorBehaviours on every update

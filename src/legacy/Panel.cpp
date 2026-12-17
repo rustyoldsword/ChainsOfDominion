@@ -3,6 +3,8 @@
 #include "Actions.h"
 #include "BaboBridge.h"
 #include "Forms.h"
+#include "Input.h"
+#include "Menu.h"
 #include "SceneGuard.h"
 #include "Slave.h"
 
@@ -192,18 +194,7 @@ namespace DOMFW::Panel
 
 		im::ImTextureID Texture(std::string_view a_id)
 		{
-			static std::unordered_map<std::string, im::ImTextureID> cache;
-			std::string key(a_id);
-			auto it = cache.find(key);
-			if (it == cache.end()) {
-				const auto path = std::format("Data/Interface/ChainsOfDominion/icons/{}.png", key);
-				im::ImTextureID texture = nullptr;
-				if (std::filesystem::exists(std::filesystem::current_path() / path)) {
-					texture = SKSEMenuFramework::LoadTexture(path);
-				}
-				it = cache.emplace(key, texture).first;
-			}
-			return it->second;
+			return CoD::Menu::Icon(a_id);
 		}
 
 		// FontAwesome stand-ins until the generated icons are in place (see design/icon-manifest.md)
@@ -916,16 +907,8 @@ namespace DOMFW::Panel
 		// ---- folded panel: one line where the panel was, the game's dialogue and cursor in use ------------------
 		std::string KeyName(std::uint32_t a_code)
 		{
-			if (a_code == 0) {
-				return "the toggle key (not bound)";
-			}
-			if (a_code >= 0x3B && a_code <= 0x44) {
-				return std::format("F{}", a_code - 0x3A);
-			}
-			if (a_code == 0x57 || a_code == 0x58) {
-				return std::format("F{}", a_code - 0x4C);
-			}
-			return std::format("key 0x{:X}", a_code);
+			const int code = static_cast<int>(a_code);
+			return code <= 0 ? std::string("the toggle key (not bound)") : CoD::Input::KeyName(code);
 		}
 
 		void __stdcall RenderFolded()

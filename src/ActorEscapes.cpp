@@ -50,7 +50,10 @@ namespace CoD::ActorAlias
 				return;
 			}
 			if (faction) {
-				Pap(a_actor, "SendAssaultAlarm");  // the slave's alarm reaches her old faction through its members nearby
+				// A 9593 CrimeFaction.SendAssaultAlarm: the FACTION is alarmed (the guards come), the slave herself does
+				// not fight. The port called Actor.SendAssaultAlarm on the slave every call for help: that put her into
+				// combat with the player again and again, so a caught runaway only had combat barks (16.12/17.12).
+				Vm::CallNative(faction, "SendAssaultAlarm", Vm::Callback{});
 				logger::info("actor alias: {} raises the alarm for {:08X}", ActorName(a_actor), faction->GetFormID());
 			} else {
 				Pap(a_actor, "SendAssaultAlarm");
@@ -82,7 +85,7 @@ namespace CoD::ActorAlias
 			Notify(a_actor, ActorName(a_actor) + " has escaped");
 			logger::info("actor alias: {} {:08X} escaped", ActorName(a_actor), a_actor->GetFormID());
 			m->SetMoodReleased(false);
-			Captivity::Release(a_actor, "escaped");
+			Captivity::Release(a_actor, "escaped", false);  // A 1303: not freed (Release set "freed" over it, 16.12)
 		}
 
 		void TryRunAwayFriends(RE::Actor* a_actor)  // A 9763
@@ -202,9 +205,12 @@ namespace CoD::ActorAlias
 			}
 			TurnOnCrime(a_actor);
 			SendAlarm(a_actor);
+			// DoM bug, fixed: the 2 s + 2 s steps went on after the slave was subdued or caught in between, and she charged
+			// the player again right after the hit (log 17.12 00:16:34 subdued -> 00:16:37 "charges you"). Each step now
+			// stops once she is no longer the player's enemy.
 			Later(a_actor, 2.0f, [gag](RE::Actor* a) {
 				auto* m2 = MindOf(a);
-				if (!m2) {
+				if (!m2 || !Registry::In(a, "DOMPlayerEnemyFaction")) {
 					return;
 				}
 				if (!gag) {
@@ -215,7 +221,7 @@ namespace CoD::ActorAlias
 				}
 				Later(a, 2.0f, [](RE::Actor* b) {
 					auto* m3 = MindOf(b);
-					if (!m3) {
+					if (!m3 || !Registry::In(b, "DOMPlayerEnemyFaction")) {
 						return;
 					}
 					if (!CanMove(b)) {
@@ -363,6 +369,33 @@ namespace CoD::ActorAlias
 	}
 
 	// ===================================================================================================== shared
+	bool CatchRunaway(RE::Actor* a_actor)
+	{
+		if (!a_actor || !IsRunningAway(a_actor)) {
+			return false;
+		}
+		TurnOffCrime(a_actor);  // DoM bug, fixed: the call for help's enemy state outlived the catch
+		EnterFollowPlayerOrTrainer(a_actor);
+		logger::info("actor alias: {} {:08X} caught while running away", ActorName(a_actor), a_actor->GetFormID());
+		return true;
+	}
+
+	void Subdue(RE::Actor* a_actor)  // A 3837-3854 HandleAlarmOnHit, the part on the actors
+	{
+		if (!a_actor) {
+			return;
+		}
+		TurnOffCrime(a_actor);
+		if (const auto* s = Find(a_actor)) {  // A 3845-3852: her rivals stop fighting her too
+			for (const RE::FormID id : { s->myRival, s->meRival }) {
+				if (auto* rival = ActorOf(id); rival && rival->IsHostileToActor(a_actor)) {
+					rival->StopAlarmOnActor();
+				}
+			}
+		}
+		logger::info("actor alias: {} {:08X} subdued by a hit", ActorName(a_actor), a_actor->GetFormID());
+	}
+
 		// A 9455 TurnOffCrimeFaction
 	void TurnOffCrime(RE::Actor* a_actor)
 	{
@@ -372,6 +405,10 @@ namespace CoD::ActorAlias
 		auto* m = MindOf(a_actor);
 		Registry::Remove(a_actor, "DOMPlayerEnemyFaction");
 		Calm(a_actor);
+		// the charge at the player (TryCallForHelp) set aggression 1; a captive is held at 0 (Captivity, capture)
+		if (auto* av = a_actor->AsActorValueOwner(); av && Registry::IsCaptive(a_actor)) {
+			av->SetActorValue(RE::ActorValue::kAggression, 0.0f);
+		}
 		a_actor->formFlags |= RE::TESObjectREFR::RecordFlags::kIgnoreFriendlyHits;
 		Pap(a_actor, "SetNotShowOnStealthMeter", true);
 		if (auto* ally = Forms::Get<RE::TESFaction>("DunPlayerAllyFaction"); ally && !Forms::InFaction(a_actor, ally)) {
@@ -506,7 +543,7 @@ namespace CoD::ActorAlias
 	void StruggleTick(RE::Actor* a_actor, Slave& a_slave, bool a_canBreakFree)
 	{
 		auto* m = MindOf(a_actor);
-		if (!m || !a_actor->Is3DLoaded() || Registry::In(a_actor, "DOMAnimatingFaction") || InDialogue(a_actor)) {
+		if (!m || !a_actor->Is3DLoaded() || SceneBusy(a_actor) || InDialogue(a_actor)) {
 			return;
 		}
 		if (IsBreakingTieup(a_actor)) {
@@ -596,6 +633,10 @@ namespace CoD::ActorAlias
 		auto* owner = Owner(a_actor);
 		if (Leashed(a_actor)) {
 			m->SendNotificationAbuse(ActorName(a_actor) + "'s escape wish vanishes as " + m->actorPossessive + " restraints tighten");
+			// DoM bug, fixed: the call for help (TurnOnCrime) took the player-ally and prisoner factions away and only a
+			// mood swing gave them back, so a runaway caught on the leash stayed hostile and refused dialogue (Skulvar,
+			// 08.12); she is a captive again, so the crime faction goes off here
+			TurnOffCrime(a_actor);
 			EnterFollowPlayerOrTrainer(a_actor);
 			return;
 		}

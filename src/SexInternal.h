@@ -37,8 +37,9 @@ namespace CoD::Sex::detail
 	void HandleSexStartNPC(RE::Actor* a_actor, bool a_v, bool a_a, bool a_o, bool a_same);  // 892
 	void StartPunishingByActor(RE::Actor* a_slave, RE::Actor* a_abuser, const std::string& a_reason, const std::string& a_type);  // A 12935
 
-	// the scene-busy bus: a DoM scene with the player holds bit 1 while it runs (legacy\SceneGuard)
-	void HoldBus(bool a_held, const char* a_why);
+	// the scene-busy bus: a DoM scene with the player holds bit 1 while it runs (legacy\SceneGuard). The captives of
+	// a_scene are remembered: while one of them is still in a SexLab / OStim scene the bit outlives its timeout.
+	void HoldBus(bool a_held, const char* a_why, const std::vector<RE::Actor*>& a_scene = {});
 
 	// --- async Papyrus ------------------------------------------------------------------------------------------------
 	// arguments packed by hand (a script-typed array handed back as Papyrus gave it)

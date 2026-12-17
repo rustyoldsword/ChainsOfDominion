@@ -35,8 +35,15 @@ namespace SceneGuard
 	void Set(bool a_held, const char* a_why);                                  // the configured bit
 	void SetBit(std::uint32_t a_bit, bool a_held, const char* a_why);          // any bit this plugin owns
 
+	// the holder of a bit may say it is still busy: past the timeout the bit is then kept (logged once) and released by
+	// the timeout once a_stillBusy answers false, or at the latest after kKeepAliveCap x the timeout (a scene framework
+	// that never clears its faction must not hold the bit for the rest of the session). Asked on the main thread, from
+	// Tick. a_forget runs on every change of the bit (held or released, by anyone, and on Reset), outside any lock here.
+	inline constexpr float kKeepAliveCap = 10.0f;
+	void SetKeepAlive(std::uint32_t a_bit, std::function<bool()> a_stillBusy, std::function<void()> a_forget);
+
 	void Reset();                // load / new game: every bit we hold is dropped whatever the save holds
-	void Tick(float a_seconds);  // main thread: self-release after the timeout
+	void Tick(float a_seconds);  // main thread: self-release after the timeout (unless its keep-alive says busy)
 
 	bool Held();          // this plugin holds at least one bit
 	bool BusyByOthers();  // a bit nobody here set is on

@@ -1,5 +1,6 @@
 #include "Captivity.h"
 
+#include "Animations.h"
 #include "Api.h"
 #include "Clothes.h"
 #include "Devices.h"
@@ -85,7 +86,7 @@ namespace CoD::Captivity
 
 		void Anim(RE::Actor* a_actor, std::string_view a_event)
 		{
-			if (a_actor && !a_event.empty() && (!g_animationVeto || g_animationVeto(a_actor, a_event))) {
+			if (a_actor && !a_event.empty() && Animations::Allowed(a_actor, a_event) && (!g_animationVeto || g_animationVeto(a_actor, a_event))) {
 				a_actor->NotifyAnimationGraph(RE::BSFixedString(a_event));  // Debug.SendAnimationEvent
 			}
 		}
@@ -113,6 +114,9 @@ namespace CoD::Captivity
 					a_actor->SetLifeState(RE::ACTOR_LIFE_STATE::kAlive);
 				}
 				a_actor->GetActorRuntimeData().boolFlags.reset(RE::Actor::BOOL_FLAGS::kMovementBlocked);
+				// A 211 SetVehicle(None): she leaves the pose marker she rode (the port kept her bound to it, 16.12)
+				RE::TESObjectREFR* noVehicle = nullptr;
+				Vm::CallNative(a_actor, "SetVehicle", Vm::Callback{}, std::move(noVehicle));
 			} else {
 				if (life == RE::ACTOR_LIFE_STATE::kAlive) {
 					a_actor->SetLifeState(RE::ACTOR_LIFE_STATE::kRestrained);
@@ -743,7 +747,7 @@ namespace CoD::Captivity
 		SetBehaviour(a_actor, Behaviour::Follow, a_why);  // U5: untied by the player
 	}
 
-	void Release(RE::Actor* a_actor, const char* a_why)
+	void Release(RE::Actor* a_actor, const char* a_why, bool a_freed)
 	{
 		auto* person = Registry::Find(a_actor);
 		if (!a_actor || !person || !person->Is(Registry::kCaptive)) {
@@ -778,7 +782,7 @@ namespace CoD::Captivity
 		if (dead) {
 			Mind::Forget(a_actor);
 		} else {
-			Mind::OnReleased(a_actor, true);  // DOM_Actor.ReleaseOrDelete(is_freed = true): mind.SetMoodReleased, mind.BeforeClear
+			Mind::OnReleased(a_actor, a_freed);  // DOM_Actor.ReleaseOrDelete(is_freed): mind.SetMoodReleased, mind.BeforeClear
 		}
 		Clothes::OnRelease(a_actor);  // DOM_Actor.BeforeClear: EmptyInventoryBag, DOM_Equip.RestoreOutfit
 		// DOM_Actor.ClearFactions (5.2); a corpse keeps its game state untouched except the registry-owned factions
@@ -904,7 +908,7 @@ namespace CoD::Captivity
 				return;
 			}
 			if (person->behaviour == Behaviour::Fleeing) {
-				if (auto* idle = Forms::PropAs<RE::TESIdleForm>("DOM_Core", "bleedOutStop")) {
+				if (auto* idle = Forms::PropAs<RE::TESIdleForm>("DOM_Core", "bleedOutStop"); idle && Animations::Allowed(a_actor, "bleedOutStop")) {
 					Pap(a_actor, "PlayIdle", std::move(idle));
 				}
 			}
@@ -1306,6 +1310,10 @@ namespace CoD::Captivity
 			if (!Forms::Find(name)) {
 				++missing;
 			}
+		}
+		// DOM_MCM OnOptionSelect 5582-5589: the perk is added or removed at once, not at the next load
+		for (const char* key : { "HasWakeUpPerk", "HasAbductionPerk" }) {
+			Settings::OnChange(key, [] { OnGame(); });
 		}
 		const auto slots = Forms::PropAliasIDs(kManager, "actorAliases");
 		logger::info("captivity: {} slave slot(s) in {}, {} required form(s) missing", slots.size(), Forms::Home(kManager) ? "DOM02Topic" : "NO QUEST", missing);

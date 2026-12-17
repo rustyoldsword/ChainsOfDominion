@@ -1,5 +1,7 @@
 #include "Devices.h"
 
+#include "ActorAlias.h"
+#include "Animations.h"
 #include "Captivity.h"
 #include "Diary.h"
 #include "Forms.h"
@@ -289,6 +291,9 @@ namespace CoD::Devices
 
 		bool CanMove(RE::Actor* a_actor)  // DOM_Actor.canMove: false in every held state
 		{
+			if (!ActorAlias::CanMove(a_actor)) {  // A 170-205: also not in a scene, passed out or asleep (16.12)
+				return false;
+			}
 			const auto* person = Registry::Find(a_actor);
 			if (!person) {
 				return true;
@@ -310,14 +315,14 @@ namespace CoD::Devices
 
 		void Anim(RE::Actor* a_actor, std::string_view a_event)  // Debug.SendAnimationEvent (the amputee veto applies)
 		{
-			if (a_actor && Captivity::AnimationAllowed(a_actor, a_event)) {
+			if (a_actor && Animations::Allowed(a_actor, a_event) && Captivity::AnimationAllowed(a_actor, a_event)) {
 				a_actor->NotifyAnimationGraph(RE::BSFixedString(a_event));
 			}
 		}
 
 		void OffsetStop(RE::Actor* a_actor)  // akRef.PlayIdle(DOM01.OffsetStop) (A 8636)
 		{
-			if (auto* idle = Forms::PropAs<RE::TESIdleForm>("DOM_Core", "OffsetStop"); idle && a_actor) {
+			if (auto* idle = Forms::PropAs<RE::TESIdleForm>("DOM_Core", "OffsetStop"); idle && a_actor && Animations::Allowed(a_actor, "OffsetStop")) {
 				Vm::CallNative(a_actor, "PlayIdle", Vm::Callback{}, idle);
 			}
 		}

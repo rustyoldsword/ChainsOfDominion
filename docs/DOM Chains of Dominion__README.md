@@ -1,4 +1,4 @@
-# DOM Chains of Dominion 0.9.0 (beta)
+# DOM Chains of Dominion 0.9.1 (beta)
 
 Diary of Mine 8.5.6f on one native SKSE plugin. All of Diary of Mine's content - dialogue, voice, AI packages,
 items, animations - is kept as it is; the work its Papyrus scripts did (4931 functions: capture, slaves, minds and
@@ -41,8 +41,8 @@ Keys (changeable in the settings): abduction H, slave inventory O.
 - Diary of Mine High-Res VoicePack with its additional file "Voice Gaps" (dwemermods.com/mods/5445) - in Diary
   of Mine itself almost every line is silent
 - SexLab P+ or OStim Standalone (sex scenes), ZaZ Animation Pack and Devious Devices (gags, restraints),
-  Leash Framework, Lacrima (tears), Amputator Framework Reborn, Acheron, Knockout Extensions,
-  True Directional Movement, BaboDialogue, SexLab Hentai Harassment, Vitals HUD 1.4+, bathing mods.
+  Leash Framework, Lacrima (tears; with SlaveTats also red eyes), Amputator Framework Reborn, Acheron,
+  Knockout Extensions, True Directional Movement 2.2.7+, BaboDialogue, SexLab Hentai Harassment, Vitals HUD 1.4+, bathing mods.
   Each of them only switches on the matching part of Diary of Mine; nothing breaks without them.
 
 ## Installation
@@ -59,7 +59,44 @@ Keys (changeable in the settings): abduction H, slave inventory O.
 Not included from the original archive: Diary of Mine's script sources (they do not match this mod's scripts),
 the Paradise Halls and Fellglow camp plugins, and Diary of Mine's copy of the SlaveTats menu script.
 
-## Known issues (0.9.0)
+## Changes
+
+0.9.1
+- Crash fix: abduction with True Directional Movement older than 2.2.7 crashed the game. The target lock is now
+  released only by TDM 2.2.7 or newer; older versions are left alone.
+- SexLab P+: when no animation matches all the tags of a scene, the tags are relaxed step by step (first the ones
+  the mod adds itself, such as Lesbian and femdom, then the chosen act, then all) instead of running the scene
+  without animations. An aggressive scene stays aggressive while an aggressive animation exists for the actors.
+  Fixes scenes started from the slave panel between a female player and a female slave.
+- Kinky choices (Doggy, Cowgirl, Standing, Holding, Rough, Bound, Handjob, Boobjob, Creampie, Facial, In Mouth,
+  Footjob, Fisting) now reach the scene; before, the scene ignored them. Each kink is one tag now (Diary of Mine
+  asked for all its synonyms at once, so most kinks matched nothing).
+- The act picked on the rape wheel (vaginal, oral, anal) now reaches the scene, also when a slave punishes another one.
+- Settings menu redesigned: one page per topic in the side list, two columns of framed sections, search and
+  "reset this page" (now with a confirmation) on every page. Hotkeys are grouped with icons, shown by key name
+  and set by pressing the key; keys used twice are marked. Settings are saved in the background, not on every click.
+- Spell, power, perk and slap tool checkboxes apply at once instead of after a reload.
+- The NPC dialogue checkboxes ("Dialogue for NPC", "Follow dialogue for NPC", "Dialogue for DOM actors") work now.
+  "Dialogue for NPC" and "Get player's ledger" are off by default.
+- Diary of Mine's "Listen to me. [Abuse]" lines, offered to every friendly NPC, are hidden by default (setting
+  General > Dialogue > Show "Listen to me" lines).
+- Intimate and undressing actions from the hotkey wheels work only on your slaves, not on free NPCs.
+- A caught runaway is no longer hostile: leashing her back, hitting her, or giving her a drink, a wash or sex
+  calms her and she follows again.
+- Captives no longer react (poses, idles) in the middle of another mod's SexLab or OStim scene, and do not start
+  running away during one.
+- The New Gentleman: the mod no longer puts TNG's genital cover back on a slave, and removes it once nothing worn
+  covers the slave after undressing.
+- A naked male slave covers himself too: vanilla male walk, run and idle animations with the arms on the groin.
+- With Lacrima and SlaveTats, crying slaves also get red, cried eyes (three levels, UBE version included).
+- Acheron: the Hunter's Pride options (Enslave, Tie Up, Prosthetics, Regrow, Cut) have icons. On a new game only.
+- Diary of Mine fix: Kimli stays on her X-cross in Drelas' Cottage instead of walking to Whiterun
+  (DiaryOfMine.esm, one flag in her sit package).
+- The abduction key with the modifier works (Diary of Mine's "do a favour" action).
+- A C API for other SKSE plugins (Diary of Mine faction ranks), for add-ons.
+- The plugin reports its real version in the SKSE log.
+
+## Known issues (0.9.1)
 
 - Without powerofthree's Tweaks the plugin cannot find three factions and the voice types by name: followers are
   not recognised, the "in a SexLab scene" check does not work, and struggle sounds use the common set. Install Tweaks.
@@ -67,6 +104,7 @@ the Paradise Halls and Fellglow camp plugins, and Diary of Mine's copy of the Sl
   leash may not work.
 - Without Baka Motion Data Pack a victim taken from behind or asleep stays standing.
 - In the back-choke punishment the two actors can stand too far apart.
+- A harmless Papyrus error from SkyUI's load-game alias on Diary of Mine's quest appears on every load.
 
 ## Files
 
@@ -74,6 +112,8 @@ the Paradise Halls and Fellglow camp plugins, and Diary of Mine's copy of the Sl
 - `Scripts\*.pex` - replace Diary of Mine's scripts with the same names
 - `Interface\ChainsOfDominion\icons\*.png`, `SKSE\Plugins\Fonts\Cinzel-SemiBold.ttf` (SIL Open Font License)
 - `meshes\actors\character\animations\OpenAnimationReplacer\ChainsOfDominion_Modesty\` - modesty animations
+- `textures\actors\character\slavetats\` (`ChainsOfDominion.json`, `CoDRedEyes`) - red eyes for SlaveTats
+- `Interface\Acheron\cod_*.dds` - icons of the Acheron options
 - Your settings: `SKSE\Plugins\ChainsOfDominion\Settings.user.json` (written by the game)
 - Log: `Documents\My Games\Skyrim Special Edition\SKSE\ChainsOfDominion.log` - attach it to bug reports
 

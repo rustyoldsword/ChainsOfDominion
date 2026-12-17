@@ -1,7 +1,7 @@
 # Chains of Dominion
 
-Diary of Mine 8.5.6f running on one SKSE plugin. `DiaryOfMine.esm` stays the untouched master (dialogue, voice,
-packages, items); the core of Diary of Mine - its quest, alias and library scripts - is replaced by stubs whose every
+Diary of Mine 8.5.6f running on one SKSE plugin. `DiaryOfMine.esm` stays the master (dialogue, voice, packages,
+items), with one fix: Kimli's sit package no longer ends once she sits, so she stays on the cross until her quest; the core of Diary of Mine - its quest, alias and library scripts - is replaced by stubs whose every
 function is a native of this plugin, and the dialogue fragments keep their original bodies, compiled against those
 stubs. The settings live in SKSE Menu Framework. Skyrim AE 1.6.1170.
 

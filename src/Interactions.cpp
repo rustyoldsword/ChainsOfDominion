@@ -5,6 +5,7 @@
 #include "Mind.h"
 #include "MindState.h"
 
+#include "ActorAlias.h"
 #include "Animator.h"
 #include "Captivity.h"
 #include "Clothes.h"
@@ -283,15 +284,15 @@ namespace CoD::Interactions
 			if (damage <= 0.0f) {
 				return;
 			}
-			// A 3837 HandleAlarmOnHit: an alarmed (enemy) captive is calmed and trains combat instead
+			// A 3837 HandleAlarmOnHit: an alarmed (enemy) captive is subdued - no longer an enemy, calmed, trains combat and
+			// goes back to the player or trainer. Only stopping the combat left her in DOMPlayerEnemyFaction and
+			// running_away: she turned hostile again at once and could never be talked to (Skulvar, 16.12).
 			bool alarmed = false;
 			if (Registry::In(a_slave, "DOMPlayerEnemyFaction")) {
 				alarmed = true;
+				ActorAlias::Subdue(a_slave);
 				m->TrainCombat(2.0f);
-				a_slave->StopAlarmOnActor();
-				if (a_slave->IsInCombat()) {
-					a_slave->StopCombat();
-				}
+				m->aa_CorrectBehaviour(ActorAlias::Trainer(a_slave), 0, true);  // A 3856: EnterFollowPlayerOrTrainer
 			}
 			if (abuser->IsPlayerRef()) {
 				if (!alarmed && !HitIsHostile(a_source, a_projectile)) {
@@ -358,13 +359,16 @@ namespace CoD::Interactions
 		}
 
 		// A 17090 Interact_Punish
-		void PunishActor(MindT& m, RE::Actor* a_abuser, std::string a_reason, std::string a_key)
+		// a_tag: the sex tags of a "rape" punishment (the act and the kinky choices of the sex wheels)
+		void PunishActor(MindT& m, RE::Actor* a_abuser, std::string a_reason, std::string a_key, const std::string& a_tag = {})
 		{
 			if (a_key.empty()) {
 				a_key = MindT::core_text("DefaultPunishmentType");
 			}
 			if (Same(a_key, "rape")) {
-				Sex::AnimSexlab(m.akRef, a_abuser, "", true, a_reason);  // A 17097: sex punishment with no tag
+				// A 17097 / 12944. Port bug, fixed: the WithTag routes (Interact_PunishWithTag, StartPunishingWithTag,
+				// StartPunishmentOn) dropped their tag, so the act chosen on the rape wheel never reached the scene
+				Sex::AnimSexlab(m.akRef, a_abuser, a_tag, true, a_reason);
 				return;
 			}
 			if (Same(a_key, "scold")) {
@@ -616,10 +620,10 @@ namespace CoD::Interactions
 		return out;
 	}
 
-	void Punish(RE::Actor* a_slave, RE::Actor* a_abuser, const std::string& a_reason, const std::string& a_type)
+	void Punish(RE::Actor* a_slave, RE::Actor* a_abuser, const std::string& a_reason, const std::string& a_type, const std::string& a_tag)
 	{
 		if (auto* m = Captive(a_slave)) {
-			PunishActor(*m, a_abuser ? a_abuser : Player(), a_reason, a_type);
+			PunishActor(*m, a_abuser ? a_abuser : Player(), a_reason, a_type, a_tag);
 		}
 	}
 
@@ -740,7 +744,7 @@ namespace CoD::Interactions
 		});
 		A("StartPunishingWithTag", [self](C& c) {  // A 12944: the tag only selects a sex scene
 			if (auto* m = self(c)) {
-				PunishActor(*m, c.Arg<RE::Actor*>(0), c.Arg<std::string>(1), c.Arg<std::string>(2));
+				PunishActor(*m, c.Arg<RE::Actor*>(0), c.Arg<std::string>(1), c.Arg<std::string>(2), c.Arg<std::string>(3));
 			}
 		});
 		A("StartPunishingByActor", [self](C& c) {
@@ -957,7 +961,7 @@ namespace CoD::Interactions
 				logger::info("interactions: Interact_PunishWithTag on {:08X}, an NPC without a mind, is not ported", target ? target->GetFormID() : 0);
 				return;
 			}
-			Punish(target, c.Arg<RE::Actor*>(2), c.Arg<std::string>(4), c.Arg<std::string>(5));
+			Punish(target, c.Arg<RE::Actor*>(2), c.Arg<std::string>(4), c.Arg<std::string>(5), c.Arg<std::string>(6));
 		});
 		I("Interact_Praise", [](C& c) {
 			auto* target = c.Arg<RE::Actor*>(0);
@@ -1176,7 +1180,7 @@ namespace CoD::Mind
 		const bool  waiting = behaviour == B::Wait || behaviour == B::Sandbox || behaviour == B::Fleeing || behaviour == B::RunAway;  // A 13480 (running_away: ActorAlias)
 		if (do_follow && (reason == 25 || aa_is_running_away())) {
 			if (waiting) {
-				Captivity::SetBehaviour(akRef, B::Follow, "corrected: running away");
+				ActorAlias::EnterFollowPlayerOrTrainer(akRef);  // A 13482 (not plain Follow: she may have a trainer)
 			}
 			aa_ChooseAnswer("Sorry");
 			if (reason == 25) {

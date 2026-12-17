@@ -57,7 +57,7 @@ namespace CoD::ActorAlias
 		{
 			auto* m = MindOf(a_actor);
 			auto* s = Find(a_actor);
-			if (!m || !s || !a_actor->Is3DLoaded() || Registry::In(a_actor, "DOMAnimatingFaction")) {
+			if (!m || !s || !a_actor->Is3DLoaded() || ActorAlias::SceneBusy(a_actor)) {
 				return false;
 			}
 			const bool kneel = a_pose.empty() || a_pose == Settings::Text("KneelPose");

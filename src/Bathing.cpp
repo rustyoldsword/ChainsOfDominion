@@ -1,6 +1,8 @@
 #include "Bathing.h"
 #include "SexInternal.h"
 
+#include "ActorAlias.h"
+#include "Animations.h"
 #include "Animator.h"
 #include "Captivity.h"
 #include "Clothes.h"
@@ -108,7 +110,7 @@ namespace CoD::Bathing
 
 		void Anim(RE::Actor* a_actor, const std::string& a_event)
 		{
-			if (a_actor && !a_event.empty() && a_actor->Is3DLoaded() && Captivity::AnimationAllowed(a_actor, a_event)) {
+			if (a_actor && !a_event.empty() && a_actor->Is3DLoaded() && Animations::Allowed(a_actor, a_event) && Captivity::AnimationAllowed(a_actor, a_event)) {
 				a_actor->NotifyAnimationGraph(a_event);
 			}
 		}
@@ -602,6 +604,7 @@ namespace CoD::Bathing
 		// a water spell or the hose; a refusal still wets her)
 		void Wash(RE::Actor* a_target, RE::Actor* a_abuser, bool a_hose)
 		{
+			ActorAlias::CatchRunaway(a_target);  // I 2582 / 2732 / 2898 CheckRunningAway (missing in the port, 16.12)
 			if (!a_target || IsBathing(a_target)) {
 				return;
 			}
@@ -1055,7 +1058,11 @@ namespace CoD::Bathing
 
 	void InteractBathing(RE::Actor* a_target, RE::Actor* a_abuser) { Wash(a_target, a_abuser, false); }  // I 2394
 	void InteractHose(RE::Actor* a_target, RE::Actor* a_abuser) { Wash(a_target, a_abuser, true); }       // I 2573
-	void InteractBathWith(RE::Actor* a_target, RE::Actor* a_abuser, bool a_gives) { BathWith(a_target, a_abuser, a_gives); }
+	void InteractBathWith(RE::Actor* a_target, RE::Actor* a_abuser, bool a_gives)
+	{
+		ActorAlias::CatchRunaway(a_target);  // I 2732 / 2898 CheckRunningAway (missing in the port, 16.12)
+		BathWith(a_target, a_abuser, a_gives);
+	}
 
 	void Install()
 	{

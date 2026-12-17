@@ -336,7 +336,8 @@ namespace CoD::Rest::Detail
 				DialogueAnswer(answer, t, abuser, Rel(t, abuser) >= 4);
 				if (std::string_view(which) == "No" && !(Rand() * 100.0f < static_cast<float>(std::max(0, Registry::Rank(t, "DOMTrainRespect")))) &&
 					!(Rand() < Facet(t, "discipline"))) {
-					if (auto* idle = Forms::PropAs<RE::TESIdleForm>("DOM_Core", "IdleOffsetArmsCrossedStart")) {
+					if (auto* idle = Forms::PropAs<RE::TESIdleForm>("DOM_Core", "IdleOffsetArmsCrossedStart");
+						idle && Animations::Allowed(t, "IdleOffsetArmsCrossedStart")) {
 						Pap(t, "PlayIdle", idle);  // akTarget.PlayIdle(DOMCore.IdleOffsetArmsCrossedStart)
 					}
 				}

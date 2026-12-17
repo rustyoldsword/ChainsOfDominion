@@ -11,10 +11,13 @@ namespace SceneGuard
 		{
 			std::atomic_bool   held{ false };
 			std::atomic<float> since{ 0.0f };
+			std::atomic_bool   kept{ false };  // past the timeout, kept by its keep-alive (logged once per hold)
 		};
 
-		Settings         g_settings;
-		Hold             g_holds[4];  // bits 1, 2, 4, 8
+		Settings              g_settings;
+		Hold                  g_holds[4];      // bits 1, 2, 4, 8
+		std::function<bool()> g_keepAlive[4];  // set once at data load, asked from Tick
+		std::function<void()> g_forget[4];     // set once at data load, run on every change of the bit
 		std::atomic_bool g_warned{ false };
 
 		int Index(std::uint32_t a_bit)
@@ -86,19 +89,35 @@ namespace SceneGuard
 			return;
 		}
 		g_holds[index].since = 0.0f;
+		g_holds[index].kept = false;
 		Apply(a_bit, a_held);
 		logger::info("scene guard: bit {} {} ({})", a_bit, a_held ? "held" : "released", a_why ? a_why : "");
+		if (g_forget[index]) {
+			g_forget[index]();
+		}
 	}
 
 	void Set(bool a_held, const char* a_why) { SetBit(g_settings.bit, a_held, a_why); }
+
+	void SetKeepAlive(std::uint32_t a_bit, std::function<bool()> a_stillBusy, std::function<void()> a_forget)
+	{
+		if (const auto index = Index(a_bit); index >= 0) {
+			g_keepAlive[index] = std::move(a_stillBusy);
+			g_forget[index] = std::move(a_forget);
+		}
+	}
 
 	void Reset()
 	{
 		for (const std::uint32_t bit : { 1u, 2u, 4u, 8u }) {
 			auto& hold = g_holds[Index(bit)];
 			hold.since = 0.0f;
+			hold.kept = false;
 			if (hold.held.exchange(false)) {
 				logger::info("scene guard: bit {} dropped on load/new game", bit);
+			}
+			if (const auto& forget = g_forget[Index(bit)]) {
+				forget();
 			}
 		}
 		// the save may carry our bits from the session that wrote it: clear exactly the ones this plugin can own
@@ -120,7 +139,19 @@ namespace SceneGuard
 			}
 			const float since = hold.since + a_seconds;
 			hold.since = since;
+			if (since >= g_settings.timeout * kKeepAliveCap) {
+				logger::warn("scene guard: releasing bit {} after {:.0f} s although its scene still looks busy - hard cap ({:.0f}x the timeout)", bit, since,
+					kKeepAliveCap);
+				SetBit(bit, false, "hard cap");
+				continue;
+			}
 			if (since >= g_settings.timeout) {
+				if (const auto& busy = g_keepAlive[Index(bit)]; busy && busy()) {
+					if (!hold.kept.exchange(true)) {
+						logger::info("scene guard: bit {} kept past {:.0f} s - a scene it was held for is still running", bit, since);
+					}
+					continue;
+				}
 				logger::warn("scene guard: self-releasing bit {} after {:.0f} s - whatever held it never finished", bit, since);
 				SetBit(bit, false, "timeout");
 			}

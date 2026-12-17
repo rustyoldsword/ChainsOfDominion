@@ -33,7 +33,7 @@ namespace CoD::PanelModule
 		Settings::Define("PanelHideDialogue", page, sec, "Hide the game's dialogue window",
 			"While the panel is open the game's own dialogue window and cursor are not drawn. Turning this on takes effect after a restart of the game.", "bool", 1);
 		Settings::Define("PanelToggleKey", page, sec, "Fold / unfold key",
-			"Folds the panel to one line and gives the game's dialogue back; again to unfold. DirectInput scan code, 62 = F4.", "key", 0x3E);
+			"Folds the panel to one line and gives the game's dialogue back; again to unfold.", "key", 0x3E);
 		Settings::Define("PanelPauseGame", page, sec, "Pause the game",
 			"Off: the world goes on while the panel is open, as in the game's own dialogue (the cursor works either way). On: SKSE Menu Framework freezes time while the panel is open, as before. Takes effect the next time the panel opens.",
 			"bool", 0);

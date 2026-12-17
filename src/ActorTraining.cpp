@@ -22,7 +22,7 @@ namespace CoD::ActorAlias
 
 		bool LocalFree(RE::Actor* a_actor)  // DOM_Actor.canAnimateLocal: no paired DoM animation running
 		{
-			return a_actor && !Animator::Busy(a_actor) && !Registry::In(a_actor, "DOMAnimatingFaction");
+			return a_actor && !ActorAlias::SceneBusy(a_actor);
 		}
 
 		bool SexFree(RE::Actor* a_actor)  // canAnimateSexlab
