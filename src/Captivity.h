@@ -12,13 +12,20 @@ namespace CoD::Captivity
 	void Define();   // settings and shim handlers (plugin load)
 	void Install();  // kDataLoaded
 
-	// first frame of a capture: combat and alarm stop, the four AI values go to 0 (originals kept), hands bound
-	void Bind(RE::Actor* a_actor);
+	// first frame of a capture: combat and alarm stop, the four AI values go to 0 (originals kept), hands bound.
+	// Answers Knockout::Wake's result: 1 woken by its own mod, -1 could not be, 0 awake or unconscious the vanilla way.
+	std::int32_t Bind(RE::Actor* a_actor);
 	// make the actor the player's captive (after Bind). False = no free slot / not allowed; the actor is let go again.
 	bool Enslave(RE::Actor* a_actor, Capture::How a_how);
 	// free the captive: factions, AI values, alias, restraints - back to what the capture took
 	// a_freed false: she escaped (A 1303 ReleaseOrDelete(false) - not freed, no relationship gain)
-	void Release(RE::Actor* a_actor, const char* a_why, bool a_freed = true);
+	// a_ransomed: her family paid (DOM_SlaveManager 766) - the diary notes the ransom (DOM04.NotifyReleaseRansom) instead
+	// of the plain release
+	void Release(RE::Actor* a_actor, const char* a_why, bool a_freed = true, bool a_ransomed = false);
+	// a living DoM actor's release (captive or slaver): A 1298 ExitCuffed and the restraint orders' items off, may move
+	void TakeOffRestraints(RE::Actor* a_actor);
+	// A 1224-1230 a dead DoM actor's release: behaviour = "dead" - the old state's EndBehaviour runs, nothing starts
+	void EndBehaviourOnDeath(RE::Actor* a_actor);
 	// the captive died: the registry forgets it; the corpse itself is not touched
 	void OnDeath(RE::Actor* a_actor);
 

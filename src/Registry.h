@@ -48,7 +48,12 @@ namespace CoD::Registry
 		kSharedBase = 1 << 3,      // its base is shared with other NPCs: nothing may be written to the base
 		kTeammateBefore = 1 << 4,
 		kCaptive = 1 << 5,         // currently the player's captive (a sheet can outlive that)
-		kClothesInit = 1 << 6      // the clothing orders got DoM's defaults for a new slave (Clothes.cpp)
+		kClothesInit = 1 << 6,     // the clothing orders got DoM's defaults for a new slave (Clothes.cpp)
+		kAllyByBind = 1 << 7,      // Captivity::Bind put her into DunPlayerAllyFaction (she was not in it): undone if not taken
+		// a recruited slaver of the player (DOM_SlaverManager, RestSlavers.cpp): a DoM actor with an alias state, a mind
+		// (is_slaver) and a behaviour like a captive, but no captive (SM 387-390 AfterAssign(isSlave = false)). Its alias
+		// is a slaver slot of DOM01 (aliasQuest / aliasID / targetAliasID). Set on recruit, cleared on release.
+		kSlaver = 1 << 8
 	};
 
 	struct Person
@@ -93,8 +98,10 @@ namespace CoD::Registry
 	Person* Find(RE::Actor* a_actor);
 	Person& Ensure(RE::Actor* a_actor);
 	bool    IsCaptive(RE::Actor* a_actor);
+	bool    IsSlaver(RE::Actor* a_actor);  // kSlaver: a recruited slaver with its DoM actor state (not the roster test)
 	void    Forget(RE::FormID a_ref);
 	std::vector<RE::FormID> Captives();
+	std::vector<RE::FormID> SlaverIDs();  // the people with kSlaver
 	std::size_t             Count();
 
 	// --- co-save ---

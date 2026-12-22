@@ -94,6 +94,7 @@ namespace CoD::CoreLib
 			RE::TESFaction* zazSlaver{ nullptr };
 			RE::TESFaction* hshHouseSlave{ nullptr };
 			RE::TESFaction* hshNpcSlave{ nullptr };
+			RE::TESFaction* hshKnockedOut{ nullptr };  // C 1484 PHHSHKnockedOutFaction
 			RE::TESFaction* aygasSlaveType{ nullptr };
 			RE::TESQuest*   hshFlexi{ nullptr };    // PHHSHFlexiStorage
 			RE::TESQuest*   hshStorage{ nullptr };  // PHHSHStorageFunctions
@@ -118,6 +119,7 @@ namespace CoD::CoreLib
 				g_soft.zazSlaver = As<RE::TESFaction>(FromFile(0x0096B0, "ZaZAnimationPack.esm"));
 				g_soft.hshHouseSlave = As<RE::TESFaction>(FromFile(0x008972, "PAH_HomeSweetHome.esp"));
 				g_soft.hshNpcSlave = As<RE::TESFaction>(FromFile(0x01E6D7, "PAH_HomeSweetHome.esp"));
+				g_soft.hshKnockedOut = As<RE::TESFaction>(FromFile(0x12DBF9, "PAH_HomeSweetHome.esp"));
 				g_soft.hshFlexi = As<RE::TESQuest>(FromFile(0x059A2A, "PAH_HomeSweetHome.esp"));
 				g_soft.hshStorage = As<RE::TESQuest>(FromFile(0x008402, "PAH_HomeSweetHome.esp"));
 				g_soft.paho = As<RE::TESQuest>(FromFile(0x003900, "PAH_HomeSweetHome.esp"));
@@ -370,7 +372,7 @@ namespace CoD::CoreLib
 			return vm->DispatchMethodCall(Vm::HandleOf(home), a_script, a_function, new VarArgs(std::move(a_args)), none);
 		}
 
-		// a method of an object held in a property of another mod's quest script (HSHStorage.TaskMaster, PAHO.PAHOCampOps)
+		// a method of an object held in a property of another mod's quest script (PAHO.PAHOCampOps)
 		bool CallPropertyObject(RE::TESQuest* a_quest, const char* a_class, const char* a_property, const char* a_function, std::vector<RE::BSScript::Variable> a_args)
 		{
 			auto* vm = Vm::Get();
@@ -612,6 +614,12 @@ namespace CoD::CoreLib
 			g_soft = {};
 			SoftForms();
 			SoftGlobals();
+			// C 1490-1496 with HSH: "if HSHStorage.DOM01 == None: HSHStorage.GetSoftRequirements()" and
+			// PAHO.PrisonerQst.RestoreSlavery(). Deviation: neither is called. HSH 1.33b (HSH NG) has no DOM01 property, so
+			// DoM ran GetSoftRequirements on every load beside HSH NG's own run (phhshplayerscript.OnPlayerLoadGame /
+			// PHHSHStorageFunctions.OnInit), a second concurrent pass of its furniture lists; HSH NG finds Chains of
+			// Dominion there itself (phhshDOM.ExtraSoftRequirements). PAHOCatchMoreCriminals has no RestoreSlavery in
+			// HSH NG (DoM's call was a Papyrus error).
 			HoseKeywords();
 			UpdateAlcoholList();
 			CheckPlayersEquipment();
@@ -636,6 +644,7 @@ namespace CoD::CoreLib
 
 		// --- extra slave managers (C 2724-2745) --------------------------------------------------------------------
 		std::vector<RE::FormID> g_extraManagers;  // the quests other mods registered (not saved: DoM asked to save and reload)
+		bool                    g_recheckDone{ false };  // C 1534 recheck_is_done (per game: OnGame)
 
 		RE::TESQuest* QuestOfScript(C& a_call, std::size_t a_index)
 		{
@@ -1221,6 +1230,63 @@ namespace CoD::CoreLib
 			return true;
 		}
 
+		using Object = RE::BSTSmartPointer<RE::BSScript::Object>;
+
+		// the script object of a quest of HSH (PHHSHStorageFunctions on 0x8402, PHHSHFlexiStorage on 0x59A2A)
+		Object HshScript(RE::TESQuest* a_quest, const char* a_class)
+		{
+			Object object;
+			if (auto* vm = Vm::Get(); vm && a_quest) {
+				vm->FindBoundObject(Vm::HandleOf(a_quest), a_class, object);
+			}
+			return object;
+		}
+
+		// a script object held in a property of HSHStorage (C 2780 PortableFunctions, C 2935 TaskMaster)
+		Object HshStorageSub(const char* a_property)
+		{
+			auto* prop = SoftForms().hshStorage ? Vm::Property(SoftForms().hshStorage, "PHHSHStorageFunctions", a_property) : nullptr;
+			return prop && prop->IsObject() ? prop->GetObject() : Object{};
+		}
+
+		// the script of a_object (or a parent script) has the member function a_fn. HSH NG is HSH 1.33b, which lacks
+		// some functions DoM 8.5.6f was built against; a call to a missing method is a Papyrus error that returns None.
+		bool HasMethod(const Object& a_object, std::string_view a_fn)
+		{
+			const std::string fn(a_fn);
+			for (auto* type = a_object ? a_object->GetTypeInfo() : nullptr; type; type = type->GetParent()) {
+				auto* it = type->GetMemberFuncIter();
+				for (std::uint32_t i = 0; it && i < type->GetNumMemberFuncs(); ++i) {
+					if (it[i].func && _stricmp(it[i].func->GetName().c_str(), fn.c_str()) == 0) {
+						return true;
+					}
+				}
+			}
+			return false;
+		}
+
+		// a call on another mod's script object, as DoM's Papyrus made it. HSH NG's latent natives answer later, so the
+		// code after the call (a_then, may be empty) waits for the result and runs on the main thread. A call the VM
+		// refuses (no object, no such method) answers None at once, as the Papyrus call did.
+		void CallScript(const Object& a_object, const char* a_fn, std::vector<RE::BSScript::Variable> a_args, std::function<void(RE::BSScript::Variable)> a_then)
+		{
+			auto*                                                    vm = Vm::Get();
+			RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> then;
+			if (a_then) {
+				then = Vm::OnResult([a_then](RE::BSScript::Variable a_result) {
+					SKSE::GetTaskInterface()->AddTask([a_then, a_result]() { a_then(a_result); });  // the answer comes on the VM thread
+				});
+			}
+			auto object = a_object;
+			if (!vm || !object || !HasMethod(object, a_fn) || !vm->DispatchMethodCall(object, RE::BSFixedString(a_fn), new VarArgs(std::move(a_args)), then)) {
+				logger::warn("core: Home Sweet Home call {}.{} not made (no script object or no such function)",
+					a_object && a_object->GetTypeInfo() ? a_object->GetTypeInfo()->GetName() : "None", a_fn);
+				if (a_then) {
+					a_then(RE::BSScript::Variable{});
+				}
+			}
+		}
+
 		// RaceSex menu closed: the player's identity (C 1268 OnMenuClose -> DOMPlayerAlias.UpdatePlayerIdentity)
 		class MenuSink final : public RE::BSTEventSink<RE::MenuOpenCloseEvent>
 		{
@@ -1255,6 +1321,62 @@ namespace CoD::CoreLib
 	{
 		return a_actor && (Registry::In(a_actor, "DOMNotPlayerSlaverFaction") || IsPahSlaver(a_actor) || IsZazSlaver(a_actor) ||
 							  Registry::In(a_actor, "DOMPlayerSlaverFaction"));
+	}
+
+	void ReleaseFromCart(RE::Actor* a_actor)  // C 3105
+	{
+		auto* cart = SoftForms().slaveCart;  // C 1459-1463: PAHSCCore, None without PAH Slave Cart
+		if (!cart || !a_actor) {
+			return;
+		}
+		Vm::CallMethod(cart, "pahscCoreScript", "RemoveActorFromTransport", Vm::Callback{}, a_actor);  // C 3109
+		logger::info("cart: {} {:08X} - the PAH slave cart asked to let her off (RemoveActorFromTransport)", a_actor->GetDisplayFullName(), a_actor->GetFormID());
+	}
+
+	// --- Home Sweet Home NG -------------------------------------------------------------------------------------------
+	bool HasHsh() { return SoftForms().hshStorage != nullptr; }
+
+	bool IsHshHouseSlave(RE::Actor* a_actor) { return IsAHouseSlave(a_actor); }
+
+	RE::TESFaction* HshKnockedOutFaction() { return SoftForms().hshKnockedOut; }
+
+	void HshCampAt(RE::TESObjectCELL* a_cell, std::function<void(RE::BGSRefAlias*)> a_then)
+	{
+		const auto portable = HshStorageSub("PortableFunctions");  // A 6206 / 6227 DOM01.HSHStorage.PortableFunctions
+		if (!portable || !a_cell) {
+			a_then(nullptr);
+			return;
+		}
+		// PAHOPortable.HoldingCellrefForCell is a plain getter in HSH NG; the answer still comes through the VM
+		CallScript(portable, "HoldingCellrefForCell", { Var(a_cell) }, [a_then](RE::BSScript::Variable a_camp) {
+			a_then(a_camp.IsObject() && a_camp.GetObject() ? a_camp.Unpack<RE::BGSRefAlias*>() : nullptr);
+		});
+	}
+
+	void HshStandGuard(RE::Actor* a_guard)
+	{
+		if (a_guard) {
+			CallScript(HshStorageSub("PortableFunctions"), "StandGuard", { Var(a_guard) }, {});
+		}
+	}
+
+	void HshRegisterInCell(RE::Actor* a_slave, RE::TESObjectCELL* a_cell, std::function<void()> a_then)
+	{
+		const auto flexi = HshScript(SoftForms().hshFlexi, "PHHSHFlexiStorage");
+		if (!flexi || !a_slave || !a_cell) {
+			a_then();
+			return;
+		}
+		logger::info("core: {} {:08X} - Home Sweet Home registers her in the camp of cell {:08X} (RegisterInSpecifiedCell)", Name(a_slave),
+			a_slave->GetFormID(), a_cell->GetFormID());
+		CallScript(flexi, "RegisterInSpecifiedCell", { Var(a_slave), Var(a_cell) }, [a_then](RE::BSScript::Variable) { a_then(); });
+	}
+
+	bool HshTransferBusy()
+	{
+		auto* q = SoftForms().hshStorage;
+		auto* prop = q ? Vm::Property(q, "PHHSHStorageFunctions", "TransferInProgress") : nullptr;
+		return prop && prop->IsBool() && prop->GetBool();
 	}
 
 	bool IsAPlayerSlave(RE::Actor* a_actor)  // C 3553
@@ -1459,11 +1581,14 @@ namespace CoD::CoreLib
 		Co("DisplayGameMessage", [](C&) {});  // C 1287. Deviation: no "DOM Initialization successful ... save and reload" box (no Papyrus start-up to wait for)
 		Co("isOnDOMInit", [](C& c) { c.Return(false); });  // C 1530: the native start-up never runs inside a Papyrus call
 		Co("ReCheck", [](C&) {  // C 1535: the managers check their aliases again (each its own native handler)
-			static bool done = false;
-			if (done) {
+			// C 1534 recheck_is_done is a script variable: a new game starts without it. A process-wide flag ran the
+			// check once per run of the game exe only (audit 17). Deviation: reset with every game (OnGame) - DoM's flag
+			// was saved, so a save that had run the check skipped it; the check only re-reads the aliases, once more
+			// after a load is harmless, and the flag cannot be saved here
+			if (g_recheckDone) {
 				return;
 			}
-			done = true;
+			g_recheckDone = true;
 			CallAlias(PlayerAlias(), "DOM_PlayerAlias", "RetrieveSkills", {});
 			CallQuest("DOM_SlaverManager", "ReCheck", {});
 			CallQuest("DOM_SlaveManager", "ReCheck", {});
@@ -1667,34 +1792,54 @@ namespace CoD::CoreLib
 		Co("get:DOMExtraMng", [](C& c) { c.ReturnDefault(); });  // no DOM_SlaveManager[] of other mods is kept (see AddSlaveManager)
 
 		// --- Home Sweet Home / slave cart (C 2910-2948, 3105) ------------------------------------------------------
-		Co("DOMToHSH", [](C& c) {
-			auto* q = SoftForms().hshFlexi;
-			if (!HshMissing(q)) {
-				Vm::CallMethod(q, "PHHSHFlexiStorage", "RegisterInCell", Vm::Callback{}, c.Arg<RE::Actor*>(0));
-			}
-		});
-		Co("DOMToHSHome", [](C& c) {
+		// The fragments DOMSlaveTransferToHSH / ToHSHome / BackToDOM / BackToPAH call these. DoM's LogTrace of
+		// HSHStorage.GetSlaveManagerShortName() (C 2915 / 2924 / 2933 / 2944) is a log line only (HSH 1.33b has no such
+		// function): a log line of our own instead.
+		Co("DOMToHSH", [](C& c) {  // C 2910: HSHFlexi.RegisterInCell - into the HSH camp / cell of the cell she stands in
+			auto* actor = c.Arg<RE::Actor*>(0);
 			if (!HshMissing(SoftForms().hshFlexi)) {
-				Vm::CallMethod(SoftForms().hshStorage, "PHHSHStorageFunctions", "RegisterInHomeCell", Vm::Callback{}, c.Arg<RE::Actor*>(0));
+				logger::info("core: DOMToHSH {:08X} - Home Sweet Home registers her in its cell here", actor ? actor->GetFormID() : 0);
+				CallScript(HshScript(SoftForms().hshFlexi, "PHHSHFlexiStorage"), "RegisterInCell", { Var(actor) }, {});
 			}
 		});
+		Co("DOMToHSHome", [](C& c) {  // C 2919: tested HSHFlexi as DoM did, then HSHStorage.RegisterInHomeCell
+			auto* actor = c.Arg<RE::Actor*>(0);
+			if (!HshMissing(SoftForms().hshFlexi)) {
+				logger::info("core: DOMToHSHome {:08X} - Home Sweet Home registers her in its home cell", actor ? actor->GetFormID() : 0);
+				CallScript(HshScript(SoftForms().hshStorage, "PHHSHStorageFunctions"), "RegisterInHomeCell", { Var(actor) }, {});
+			}
+		});
+		// C 2928 HSHToDOM / 2939 HSHToPAH: HSHStorage.TaskMaster.DismissTaskmaster, and when it has returned (C 2935-2936,
+		// one Papyrus stack: the order is kept) HSHStorage.DeregisterFromWhiteRunToDOM / ToPAH.
 		for (const auto& [fn, target] : { std::pair{ "HSHToDOM", "DeregisterFromWhiteRunToDOM" }, std::pair{ "HSHToPAH", "DeregisterFromWhiteRunToPAH" } }) {
+			const char* name = fn;
 			const char* to = target;
-			Co(fn, [to](C& c) {
-				auto* q = SoftForms().hshStorage;
-				if (HshMissing(q)) {
+			Co(fn, [name, to](C& c) {  // registered by the loop variable fn: the form tools\unhandled.py recognises
+				if (HshMissing(SoftForms().hshStorage)) {
 					return;
 				}
-				auto* actor = c.Arg<RE::Actor*>(0);
-				CallPropertyObject(q, "PHHSHStorageFunctions", "TaskMaster", "DismissTaskmaster", { Var(actor) });
-				Vm::CallMethod(q, "PHHSHStorageFunctions", to, Vm::Callback{}, actor);
+				auto*            actor = c.Arg<RE::Actor*>(0);
+				const RE::FormID id = actor ? actor->GetFormID() : 0;
+				const auto       storage = HshScript(SoftForms().hshStorage, "PHHSHStorageFunctions");
+				if (!actor) {
+					return;
+				}
+				if (!HasMethod(storage, to)) {
+					// Deviation: Home Sweet Home NG has no DeregisterFromWhiteRunToPAH (Paradise Halls is gone from it).
+					// DoM dismissed the taskmaster and then hit a Papyrus error, which left her an HSH slave without her
+					// taskmaster post: nothing is done here.
+					logger::warn("core: {} {:08X} - Home Sweet Home NG has no {}; nothing done", name, id, to);
+					return;
+				}
+				logger::info("core: {} {:08X} - DismissTaskmaster, then {}", name, id, to);
+				CallScript(HshStorageSub("TaskMaster"), "DismissTaskmaster", { Var(actor) }, [storage, to, id](RE::BSScript::Variable) {
+					if (auto* a = RE::TESForm::LookupByID<RE::Actor>(id)) {
+						CallScript(storage, to, { Var(a) }, {});
+					}
+				});
 			});
 		}
-		Co("ReleaseFromCart", [](C& c) {
-			if (auto* cart = SoftForms().slaveCart) {
-				Vm::CallMethod(cart, "pahscCoreScript", "RemoveActorFromTransport", Vm::Callback{}, c.Arg<RE::Actor*>(0));
-			}
-		});
+		Co("ReleaseFromCart", [](C& c) { ReleaseFromCart(c.Arg<RE::Actor*>(0)); });
 
 		// --- releases (C 3032-3201): other mods and DOMQuestEndSlave call these ---------------------------------
 		const auto aliasArg = [](C& c) { return c.Arg<RE::BGSRefAlias*>(0); };
@@ -1727,7 +1872,11 @@ namespace CoD::CoreLib
 				c.Return(false);
 				return;
 			}
-			for (const auto id : Registry::Captives()) {
+			// slaves and slavers (DoM bug, fixed: C 3419 looked at DOM02 only - see ActorBehaviours WorkplaceBusy)
+			auto ids = Registry::Captives();
+			const auto slavers = Registry::SlaverIDs();
+			ids.insert(ids.end(), slavers.begin(), slavers.end());
+			for (const auto id : ids) {
 				if (id == worker->GetFormID()) {
 					continue;
 				}
@@ -1956,6 +2105,7 @@ namespace CoD::CoreLib
 	{
 		g_extraManagers.clear();
 		g_kinksSet = false;
+		g_recheckDone = false;
 		g_femaleFollow = g_maleFollow = -1;
 		Initialize("native start-up");
 	}

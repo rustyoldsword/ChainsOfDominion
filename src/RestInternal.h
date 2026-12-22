@@ -95,9 +95,12 @@ namespace CoD::Rest::Detail
 	void TickMarks();    // the timed fade of the marks (A 16142 HandleSlappedOnUpdate)
 	void TickLeash();    // the magic leash effects (DOMMagicLeashEffect.OnUpdate)
 	void OnGameSack();   // the sack perk, victims whose sack is gone
-	void OnGameSlavers();
-	void OnGameGrab();     // RestGrab.cpp: what the captives felt in a grab that did not end
+	void OnGameSlavers();  // the recruit perk; the slavers of the loaded save get / keep their DoM actor state
+	void TickSlavers();    // RestSlavers.cpp: a dead slaver or one whose slot was emptied leaves (every ~2 s)
+	void OnGameGrab();    // RestGrab.cpp: what the captives felt in a grab that did not end
 	void OnGamePersona();  // RestPersona.cpp: the HSH home cells of the last game
+	void OnGameAnimator(); // RestAnimator.cpp: the free camera is off after a load
+	void OnGameRoutes();   // ActorRoutes.cpp: the dual-animation partners of the last game
 
 	// one line per part at data load
 	void InstallSlavers();
@@ -121,6 +124,8 @@ namespace CoD::Rest::Detail
 	void OrderLine(RE::Actor* a_target, const std::string& a_text);
 	int          FacetRank(RE::Actor* a_actor, std::string_view a_faction);  // GetFactionRank, 0 for non-members
 	int          RelationshipRank(RE::Actor* a_actor, RE::Actor* a_other);    // Actor.GetRelationshipRank (4 lover .. -4 archnemesis)
+	// A 3078 OnOrderDrinkThis (ActorDrinks.cpp): the order "DrinkThis" of the bus - alcohol, a narcotic or a potion
+	void OnOrderDrinkThis(RE::Actor* a_slave, RE::Actor* a_abuser, const std::string& a_type);
 	// the DOM_Actor script object of a captive (for natives whose return type is DOM_Actor)
 	RE::BSTSmartPointer<RE::BSScript::Object> ActorScript(RE::Actor* a_actor);
 	// a call of a DOM_Actor native on a captive's alias (queued on the VM): the content's own entry, for the few

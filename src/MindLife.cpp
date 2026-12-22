@@ -512,7 +512,12 @@ namespace CoD::Mind
 			update_needed = true;
 		}
 		if (static_cast<int>(initialTraining / 10.0f) < static_cast<int>(combat_training() / 10.0f)) {
-			UpdateCombatActorValues();
+			// DoM bug, fixed: every 10% of combat training set aggression 1 (and the combat AI) on ANY slave, also one not
+			// ordered to fight; the hits that train it (punishment, the catch of a runaway) then turned her on the player,
+			// and a hostile actor can't be talked to (18.12, runaway Bandit). Only a fighter gets the combat values.
+			if (should_fight_for_player()) {
+				UpdateCombatActorValues();
+			}
 			update_needed = true;
 		}
 		if (update_needed) {

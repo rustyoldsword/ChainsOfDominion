@@ -26,7 +26,16 @@ namespace CoD::ActorAlias
 	// scene or in a local (dual) animation. Every "not while she animates" guard goes through this one test.
 	[[nodiscard]] bool        SceneBusy(RE::Actor* a_actor);
 	[[nodiscard]] bool        CanAnimate(RE::Actor* a_actor); // A 149 canAnimate: 3D loaded, not mounted, !SceneBusy
-	[[nodiscard]] bool        CanMove(RE::Actor* a_actor);    // A 13 canMove (getter)
+	[[nodiscard]] bool        CanMove(RE::Actor* a_actor);    // A 170-205 canMove (getter)
+	// A 246-306 canIdle (getter): the one "may a pose or idle be started on her now" test - get:canIdle, Mind::aa_canIdle
+	// and every Anim_* / pose order that DoM guarded with canIdle. The setter stays the DOMIdleNotAllowed flag (A 308).
+	[[nodiscard]] bool        CanIdle(RE::Actor* a_actor);
+	[[nodiscard]] bool        CanIdleSoft(RE::Actor* a_actor); // A 315 canIdleSoft: only restrained, not cuffs or devices
+	// A 4571 is_bounded: restrained or tied, cuffed, an arm device or worn restraints - the one helper for DoM's is_bounded
+	[[nodiscard]] bool        IsBounded(RE::Actor* a_actor);
+	// A 4554 is_restrained: tied or held in a restraint state (DOMHasRestrains, which the tie-up sets with DOMActionTied,
+	// A 18588) - cuffs or an arm device alone do not count. The one helper for DoM's is_restrained.
+	[[nodiscard]] bool        IsRestrained(RE::Actor* a_actor);
 	// I 424 CheckRunningAway: a runaway the player deals with (drink, bath, hose, sex, dialogue) is caught - no longer
 	// an enemy, she follows the player or her trainer again. Returns whether she was running away.
 	bool                      CatchRunaway(RE::Actor* a_actor);
@@ -36,9 +45,20 @@ namespace CoD::ActorAlias
 	[[nodiscard]] bool        IsRunningAway(RE::Actor* a_actor);
 	[[nodiscard]] bool        IsStruggling(RE::Actor* a_actor);
 	[[nodiscard]] bool        IsPosing(RE::Actor* a_actor);   // is_behaviour_pose
+	[[nodiscard]] bool        IsMasturbating(RE::Actor* a_actor);  // is_behaviour_masturbate (state masturbate, A 19693)
+	void                      ChooseYellPain(RE::Actor* a_actor);  // A 12215: the slap moan of a captive (ActorComments.cpp)
+	void                      ResumePose(RE::Actor* a_actor);        // A 14472: the pose she held before (ActorBehaviours.cpp)
+	void                      ResumeMasturbate(RE::Actor* a_actor);  // A 14480
+	void                      WorkOrder(RE::Actor* a_actor, int a_mode);  // 0 EnterSweep (A 6245), 1..6 EnterWork (A 6257)
 	[[nodiscard]] bool        IsOnDuty(RE::Actor* a_actor);
+	[[nodiscard]] bool        IsWorkingWithTools(RE::Actor* a_actor);  // A 21354 is_working (a pick or a broom in hand)
+	[[nodiscard]] bool        IsTraining(RE::Actor* a_actor);          // A 20552 is_training (the trainer's states)
 	[[nodiscard]] bool        IsTrainer(RE::Actor* a_actor);
 	[[nodiscard]] RE::Actor*  Trainer(RE::Actor* a_actor);    // GetActorTrainer
+	// the release of a captive (S 491-505) or a slaver (SM 420-441), dead or alive: off the PAH slave cart (C 3105), out
+	// of DOM_Core's actor-to-join (C 10272) and the three sex join slots, then DOM_Actor.BeforeClear's A 1219
+	// UnloadAllTrainees (her trainees go back to their owner) and A 1221 SeparateFromTrainer
+	void                      ReleaseLinks(RE::Actor* a_actor);
 	[[nodiscard]] RE::Actor*  MyRival(RE::Actor* a_actor);
 
 	// --- actions the mind starts on the same alias ------------------------------------------------------------------
@@ -47,7 +67,10 @@ namespace CoD::ActorAlias
 	void TurnOffCrime(RE::Actor* a_actor);                     // A 9455 TurnOffCrimeFaction
 	void Comment(RE::Actor* a_actor, std::string_view a_which, RE::Actor* a_target);  // ChooseComment<which> (A 12345-12532)
 	void Answer(RE::Actor* a_actor, std::string_view a_which, RE::Actor* a_target);   // ChooseAnswer<which> (A 12534-12735)
+	// DOM_Dialogue.Choose<which>Answer (D 674...): the voiced answer of any actor, captive or not; answers delayAnswer
+	int DialogueAnswer(RE::Actor* a_actor, std::string_view a_which, bool a_respectful = false);
 	void ResetPose(RE::Actor* a_actor);                        // A 8713 Anim_IdleReset
+	void AnimLocal(RE::Actor* a_actor, std::string_view a_event);  // A 7838 Anim_LocalByString: canAnimate, calm, send
 	void PleaseStop(RE::Actor* a_actor);                       // A 8926 Anim_PleaseStop
 	void UnregisterPose(RE::Actor* a_actor);                   // A 7175
 

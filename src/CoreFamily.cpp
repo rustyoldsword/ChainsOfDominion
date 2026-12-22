@@ -3,6 +3,7 @@
 #include "ActorInternal.h"
 #include "Captivity.h"
 #include "Capture.h"
+#include "CorePlayer.h"
 #include "Forms.h"
 #include "Mind.h"
 #include "MindState.h"
@@ -10,6 +11,7 @@
 #include "Personality.h"
 #include "PersonalityData.h"
 #include "Registry.h"
+#include "Rest.h"
 #include "Settings.h"
 #include "Sex.h"
 #include "Shim.h"
@@ -537,6 +539,9 @@ namespace CoD::CoreFamily
 			RE::FormID              inDialogue{ 0 };  // C 3203 actor_in_dialogue
 			int                     payAmount{ 0 };   // C 8318 pay_amount
 			RE::FormID              victim{ 0 };      // the last victim the family check saw (SetAsVictim is Interactions')
+			// C 8758 distant_friend_time, in game days. DoM's is saved with the game; a static outlived the load, and after
+			// loading an earlier save the check waited until the game time passed the later game's (audit 17)
+			float                   distantFriendTime{ -10.0f };
 		} g;
 
 		RE::FormID g_activeFurniture{ 0 };  // SM 699 currentActiveFurniture
@@ -1295,14 +1300,14 @@ namespace CoD::CoreFamily
 			}
 		}
 
-		void ReleaseRansomed(RE::Actor* a_slave, const char* a_why)  // DOM04.NotifyReleaseRansom + HasRansomed + ReleaseOrDelete
+		// SM 766-768: DOM04.NotifyReleaseRansom(slave), DOMPlayerAlias.HasRansomed(slave), slave.ReleaseOrDelete()
+		void ReleaseRansomed(RE::Actor* a_slave, const char* a_why)
 		{
-			// DOMPlayerAlias.HasRansomed(slave): the player alias (DOM_Core.DOMPlayerAlias) answers it natively
-			if (auto* alias = PropAlias(kCore, "DOMPlayerAlias"); alias && Vm::Get()) {
-				RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> none;
-				Vm::Get()->DispatchMethodCall(AliasHandle(alias), "DOM_PlayerAlias", "HasRansomed", new VarArgs({ ScriptVar(a_slave) }), none);
-			}
-			Captivity::Release(a_slave, a_why);
+			// SM 767 HasRansomed, now and natively (CorePlayer.cpp). The port dispatched it to the player alias on a later
+			// frame, when the slave was already released: her slot script no longer named her, and the training of the
+			// slavers / slaves around her (P 1001) was skipped
+			CorePlayer::HasRansomed(a_slave);
+			Captivity::Release(a_slave, a_why, true, true);  // SM 768; its diary note is SM 766 NotifyReleaseRansom
 		}
 
 		void FamilyRansomPay(RE::Actor* a_target, RE::Actor* a_slave)  // C 8538
@@ -1702,7 +1707,7 @@ namespace CoD::CoreFamily
 		}
 
 		// DOM_Core.GetActorGender (C 1638, the other half of this port) as CheckGender needs it, then DOM_Sexlab's treat-as
-		void CheckGender(RE::Actor* a_actor)  // C 9136
+		void CheckGenderOf(RE::Actor* a_actor)  // C 9136 (CoreFamily::CheckGender)
 		{
 			if (!a_actor) {
 				return;
@@ -1713,6 +1718,35 @@ namespace CoD::CoreFamily
 				Registry::SetRank(a_actor, "DOMActorGender", sex);
 			}
 			ScriptCall("DOM_Sexlab", sex % 2 == 0 ? "TreatAsMale" : "TreatAsFemale", { Var(a_actor) });
+		}
+
+		// C 8846 CloneOrNot (CoreFamily::CloneOrNot): the clean steps of a capture / recruit on the original - no copy is
+		// made, so the origin indices (C 8878-8884) and the dead-NPC branch (C 8906) have nothing to carry over
+		void CloneOrNotOf(RE::Actor* a)
+		{
+			if (!a) {
+				return;
+			}
+			CleanFactions(a);  // C 8896
+			if (Toggle("CleanCrimeFaction")) {  // C 8897-8903
+				if (auto* crime = a->GetCrimeFaction()) {
+					RE::TESFaction* none = nullptr;
+					Pap(a, "SetCrimeFaction", std::move(none));
+					RemoveOf(a, crime);
+				}
+				Registry::Remove(a, "DOMNoCleanCrimeFaction");
+			}
+			auto*       base = Base(a);
+			const auto* person = Registry::Find(a);
+			const bool  shared = !base || (person && person->Is(Registry::kSharedBase)) || (!base->IsUnique() && !base->IsDynamicForm());
+			if (!shared && (Toggle("RemoveEssential") || Toggle("SetEssential"))) {  // C 8917-8923
+				base->actorData.actorBaseFlags.reset(RE::ACTOR_BASE_DATA::Flag::kInvulnerable);
+				if (Toggle("SetEssential")) {
+					base->actorData.actorBaseFlags.set(RE::ACTOR_BASE_DATA::Flag::kEssential);
+				} else {
+					base->actorData.actorBaseFlags.reset(RE::ACTOR_BASE_DATA::Flag::kEssential);
+				}
+			}
 		}
 
 		// --- the slot bookkeeping of DOM_SlaveManager --------------------------------------------------------------------
@@ -1748,8 +1782,10 @@ namespace CoD::CoreFamily
 			if (Pah::IsPlayerSlave(a_actor)) {
 				ScriptCall("DOM_PAH", "ReleaseSlave", { Var(a_actor) });
 			}
-			if (Registry::In(a_actor, "DOMPlayerSlaverFaction")) {  // DOM01.GetSlaver / ReleaseSlaverAlias: the slaver port, by name
-				ScriptCall("DOM_SlaverManager", "ReleaseActor", { Var(a_actor) });
+			if (Registry::In(a_actor, "DOMPlayerSlaverFaction") || Slavers::IsSlaver(a_actor)) {
+				// SM 414 DOM01.GetSlaver / ReleaseSlaverAlias, now, in this frame: the queued Papyrus call ran after the
+				// Enslave below and released the fresh captive (her new mind, alias state and slot went with it; review 19.12)
+				Slavers::Release(a_actor);
 			}
 			ScriptCall("DOM_PAH", "ClearCanBeCaptured", { Var(a_actor) });
 			if (!Registry::In(a_actor, "DOMActorGender")) {
@@ -1961,6 +1997,37 @@ namespace CoD::CoreFamily
 	void DoLocationChange() { DoLocationChangeImpl(); }
 	void CheckForceGreet() { CheckForceGreetImpl(); }
 
+	void RecleanFactions(RE::Actor* a_actor)  // A 9483-9488, the faction steps of DOM_Actor.CleanFactions
+	{
+		if (!a_actor || a_actor->IsPlayerRef()) {
+			return;
+		}
+		RE::TESFaction* none = nullptr;
+		Pap(a_actor, "SetCrimeFaction", std::move(none));  // A 9483
+		const auto save1 = SaveFactions(a_actor, 0);         // A 9484
+		const auto save2 = SaveFactions(a_actor, 128);       // A 9485
+		CleanFactions(a_actor);                              // A 9486 DOM01.CleanFactions (C 9772)
+		// A 9487 RemoveFromAllFactions, on the factions the game holds. The DoM factions live in the Registry here: those
+		// the engine reads are mirrored into the game (stripped here too, put back below); the rest exist only in the
+		// sheet and are not touched.
+		// Deviation: in DoM a DoM faction missing from SaveFactions.json was lost as well; the Registry sheet is the
+		// captive's whole state here (behaviour, mood, flags - DoM kept behaviour and mood by hand, A 9481/9495), so it
+		// stays.
+		std::vector<RE::TESFaction*> all;
+		a_actor->VisitFactions([&](RE::TESFaction* a_faction, std::int8_t a_rank) {
+			if (a_faction && a_rank >= 0) {
+				all.push_back(a_faction);
+			}
+			return false;
+		});
+		for (auto* f : all) {
+			Forms::RemoveFaction(a_actor, f);
+		}
+		RestoreFactions(a_actor, save1, save2);  // A 9488
+		Registry::Project(a_actor);              // the mirrored DoM factions back into the game
+		logger::info("family: {} {:08X} recleaned - {} faction(s) stripped, the saved DoM factions restored", Name(a_actor), a_actor->GetFormID(), all.size());
+	}
+
 	void Define()
 	{
 		const auto Co = [](std::string_view a_fn, Shim::Handler a_handler) { Shim::On("DOM_Core", a_fn, std::move(a_handler)); };
@@ -2079,12 +2146,11 @@ namespace CoD::CoreFamily
 			}
 		});
 		Co("ReCheckDistantFriendships", [](C&) {  // C 8753: every captive, at most once a game day
-			static float last = -10.0f;
-			const float  now = ActorAlias::GameDays();
-			if (!Toggle("FriendDistantToggle") || now - last < 1.0f) {
+			const float now = ActorAlias::GameDays();
+			if (!Toggle("FriendDistantToggle") || now - g.distantFriendTime < 1.0f) {
 				return;
 			}
-			last = now;
+			g.distantFriendTime = now;
 			for (auto* a : Slaves()) {
 				if (auto* s = ActorAlias::Find(a)) {
 					ActorAlias::FriendshipTick(a, *s);
@@ -2120,26 +2186,7 @@ namespace CoD::CoreFamily
 			if (!a) {
 				return;
 			}
-			CleanFactions(a);
-			if (Toggle("CleanCrimeFaction")) {
-				if (auto* crime = a->GetCrimeFaction()) {
-					RE::TESFaction* none = nullptr;
-					Pap(a, "SetCrimeFaction", std::move(none));
-					RemoveOf(a, crime);
-				}
-				Registry::Remove(a, "DOMNoCleanCrimeFaction");
-			}
-			auto*       base = Base(a);
-			const auto* person = Registry::Find(a);
-			const bool  shared = !base || (person && person->Is(Registry::kSharedBase)) || (!base->IsUnique() && !base->IsDynamicForm());
-			if (!shared && (Toggle("RemoveEssential") || Toggle("SetEssential"))) {
-				base->actorData.actorBaseFlags.reset(RE::ACTOR_BASE_DATA::Flag::kInvulnerable);
-				if (Toggle("SetEssential")) {
-					base->actorData.actorBaseFlags.set(RE::ACTOR_BASE_DATA::Flag::kEssential);
-				} else {
-					base->actorData.actorBaseFlags.reset(RE::ACTOR_BASE_DATA::Flag::kEssential);
-				}
-			}
+			CloneOrNotOf(a);
 			c.Return(a);
 		});
 		// C 9171 / 8983: the original itself
@@ -2592,4 +2639,6 @@ namespace CoD::CoreFamily
 namespace CoD::CoreFamily
 {
 	int WillingToHaveSex(RE::Actor* a_target, RE::Actor* a_slave) { return WillingToHaveSexWith(a_target, a_slave); }
+	void CheckGender(RE::Actor* a_actor) { CheckGenderOf(a_actor); }
+	void CloneOrNot(RE::Actor* a_actor) { CloneOrNotOf(a_actor); }
 }

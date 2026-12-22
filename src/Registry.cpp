@@ -193,6 +193,12 @@ namespace CoD::Registry
 		return person && person->Is(kCaptive);
 	}
 
+	bool IsSlaver(RE::Actor* a_actor)
+	{
+		const auto* person = Find(a_actor);
+		return person && person->Is(kSlaver);
+	}
+
 	void Forget(RE::FormID a_ref)
 	{
 		std::scoped_lock lock(g_lock);
@@ -205,6 +211,18 @@ namespace CoD::Registry
 		std::scoped_lock        lock(g_lock);
 		for (const auto& [id, person] : g_people) {
 			if (person.Is(kCaptive)) {
+				out.push_back(id);
+			}
+		}
+		return out;
+	}
+
+	std::vector<RE::FormID> SlaverIDs()
+	{
+		std::vector<RE::FormID> out;
+		std::scoped_lock        lock(g_lock);
+		for (const auto& [id, person] : g_people) {
+			if (person.Is(kSlaver)) {
 				out.push_back(id);
 			}
 		}
@@ -386,6 +404,10 @@ namespace CoD::Registry
 			if (!actor->IsPlayerRef() && In(actor, "DOMAnimatingFaction")) {
 				Remove(actor, "DOMAnimatingFaction");
 				++unmarked;
+			}
+			if (p.Is(kSlaver) && !p.Is(kCaptive)) {
+				Project(actor);  // a recruited slaver's behaviour ranks (DOMActionGuard, DOMActionTravel ...) as its sheet says
+				continue;
 			}
 			if (!p.Is(kCaptive)) {
 				continue;

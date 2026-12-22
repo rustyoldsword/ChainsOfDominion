@@ -602,7 +602,11 @@ namespace CoD::Mind
 			default_assistance = person->assistance;
 			default_morality = person->morality;
 		}
-		// akRef.SetActorValue("aggression", 0.0): done by Captivity::Bind
+		// akRef.SetActorValue("aggression", 0.0) (1078): done by Captivity::Bind for a captive; a recruited slaver was never
+		// bound - DoM zeroes it here and BeforeClear (1281-1290) gives the defaults back
+		if (is_slaver() && !is_player_actor()) {
+			SetActorValue(RE::ActorValue::kAggression, 0.0f);
+		}
 
 		// GetNPCTraits / ReadBaseTraits: Personality::OnCaptured generated or read them (its profile); without a profile
 		// (a mind rebuilt later) the traits are read back from their factions
@@ -630,6 +634,19 @@ namespace CoD::Mind
 
 		// life style orders of a slave (1101-1114): read from their factions by the getters; UnequipHandheld and
 		// SetAllowGearFaction are done by Clothes when it first touches the captive
+		if (is_slaver() && !is_player_actor()) {
+			// 1121-1134: a slaver is respectful, walks upright, holds weapons, wears armour, is never naked, silent or
+			// denied orgasm (the orders live in their factions here; should_fight_for_player keeps its faction)
+			AddToFaction("DOMShouldBeRespectful");
+			// __should_hold_weapons / __should_wear_armor = true: the getters read these factions here (the slaver's
+			// release takes them off again, RestSlavers.cpp)
+			AddToFaction("DOMShouldHoldWeapons");
+			AddToFaction("DOMShouldWearArmor");
+			RemoveFaction("DOMShouldWalkOnFour");  // __should_walk_on_four = false (the getter reads the faction)
+			RemoveFaction("DOMShouldBeNaked");
+			RemoveFaction("DOMShouldBeSilent");
+			RemoveFaction("DOMShouldBeNoOrgasm");
+		}
 		set_is_walking_on_four(should_walk_on_four());
 
 		if (number_of_sex() < number_of_rape()) {  // 1150 "backward compatibility", as written
@@ -721,7 +738,14 @@ namespace CoD::Mind
 			SetRank("DOMHistoryFaction", rank > 0 && rank < 3 ? 3 : 4);
 		}
 		// DOMPAH.SetTrainingFactionsToPAH / SetHasBeenPlayerSlaveFaction: no Paradise Halls
-		// the AI values are given back by Captivity::Release (the same originals, the same aggression cap)
+		// the AI values of a captive are given back by Captivity::Release (the same originals, the same aggression cap);
+		// a recruited slaver's here (1281-1290: the values SetPersonality read, aggression capped to 0 / 1)
+		if (is_slaver() && !is_player_actor()) {
+			SetActorValue(RE::ActorValue::kConfidence, default_confidence);
+			SetActorValue(RE::ActorValue::kAssistance, default_assistance);
+			SetActorValue(RE::ActorValue::kMorality, default_morality);
+			SetActorValue(RE::ActorValue::kAggression, default_aggression >= 1.0f ? 1.0f : 0.0f);
+		}
 		ClearExpression();
 		canChangeMood = false;
 	}

@@ -3102,7 +3102,7 @@
 "owner": "DOM_Core",
 "member": "cleanExtraFaction",
 "type": "bool",
-"default": 0
+"default": 1
 },
 {
 "key": "CleanFactionSpawn",
@@ -4039,6 +4039,20 @@
 "member": "rivalryToggle",
 "type": "bool",
 "default": 1
+},
+{
+"key": "MaxNumberOfFriends",
+"page": "Personality",
+"section": "Extensions",
+"label": "Number of friends",
+"info": "Maximum number of friends not counting family members",
+"owner": "DOM_Core",
+"member": "MaxNumberOfFriends",
+"type": "int",
+"min": 0.0,
+"max": 16.0,
+"step": 1.0,
+"default": 5
 }
 ]
 }

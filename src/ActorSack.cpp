@@ -107,8 +107,7 @@ namespace CoD::Rest::Detail
 		const bool captive = IsCaptive(a_target);
 		if (captive) {
 			// K 11084: !canAnimate (in a scene, a paired animation, no 3D) or in training refuses
-			if (!a_target->Is3DLoaded() || Animator::Busy(a_target) || Sex::IsAnimating(a_target) || Registry::In(a_target, "DOMAnimatingFaction") ||
-				(CurrentTrainer(a_target) != Owner(a_target))) {
+			if (!CanAnimate(a_target) || (CurrentTrainer(a_target) != Owner(a_target))) {  // the shared canAnimate (mount included)
 				logger::info("sack: {} {:08X} cannot be put in a sack now (busy or in training)", ActorName(a_target), a_target->GetFormID());
 				return nullptr;
 			}

@@ -31,9 +31,11 @@ SECTION = "CoDRedEyes"
 
 # eye lid ellipses on a 512 UV: centre x, centre y, half width, half height
 EYES = ((187.0, 192.0, 40.0, 24.0), (310.0, 192.0, 38.0, 23.0))
-COLOUR = (150, 42, 48)               # inflamed skin, darker than a blush
-LEVELS = {1: 0.30, 2: 0.48, 3: 0.66}  # peak opacity per tear level
-FALLOFF = 0.45                         # how far the redness spreads past the lid, in lid radii
+# in game (18.12): 150,42,48 at 0.30/0.48/0.66 read as a bruise; 205,95,95 at 0.18/0.28/0.40 as pink make-up.
+# A red between the two, kept thin so the skin shows through.
+COLOUR = (180, 68, 70)
+LEVELS = {1: 0.11, 2: 0.17, 3: 0.24}  # peak opacity per tear level
+FALLOFF = 0.35                         # how far the redness spreads past the lid, in lid radii
 BELOW, ABOVE = 1.0, 0.55               # the lower lid reddens more than the upper
 
 

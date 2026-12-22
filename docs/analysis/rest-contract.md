@@ -97,8 +97,8 @@ Virginity and EraseMemoryActor of an NPC. DOM_Diary: the GetOwner* words (the di
 - DOM_MessageWidget: HUD lines; the look properties are kept per widget, the SkyUI events are quiet.
 - DOM_SlaverManager: the roster is the slaver aliases of DOM01 (`actorAliases` / `targetAliases`); Recruit (DoM's
   refusals, same NPC - never a clone), AddActor (a captive is freed first), ReleaseActor, the index / alias getters.
-  The recruit perk by `HasRecruitPerk`. The thug lines follow / wait / sandbox / release reach a slaver through the
-  DOM_Actor order natives (DOMActionFollowing 1, DOMActionWaiting 1 / 2, release from the roster).
+  The recruit perk by `HasRecruitPerk`. A recruited slaver is a DoM actor (registry `kSlaver`, mind with is_slaver,
+  alias state): every thug line reaches it through the DOM_Actor natives as for a slave slot (19.12).
 - DOMFarmHand* (DOMFarmhands.esp, Creation Club farm): on duty work / overseer, trainer links, the farm manager's
   Hire / Dismiss by name. SBCDOMEnslave (DOMSBC.esp): a filled black soul gem, SBC follow off, Captivity enslaves.
 - DOMQuestNote1 / 2 (stage 20 / 30), DOMBookNecromancersOath (factions or the read flag cleared), DOMDrelaScript

@@ -1,5 +1,8 @@
 #pragma once
 
+#include "Forms.h"
+#include "legacy/Pump.h"
+
 // Item and inventory helpers shared by Clothes, Devices and the DOM_EquipUtil / DOM_Equip library natives: Diary of
 // Mine's DOM_EquipUtil (U <line>) and the item tests of DOM_Equip (E <line>), done on the engine's own data. Moved
 // here from Clothes.cpp unchanged (the "DoM bug, fixed" notes travelled with them). Main thread.
@@ -47,7 +50,9 @@ namespace CoD::Gear
 		return name ? std::string_view(name) : std::string_view{};
 	}
 
-	inline bool Contains(std::string_view a_text, std::string_view a_part) { return a_text.find(a_part) != std::string_view::npos; }  // StringUtil.Find
+	// StringUtil.Find >= 0, which is case-insensitive (SKSE: BSFixedString). Port bug, fixed 18.12: this was case-
+	// sensitive, so DoM's name tests ("panties", "heels", "lingerie" ...) missed every capitalised name ("Silk Panties")
+	inline bool Contains(std::string_view a_text, std::string_view a_part) { return Lower(a_text).find(Lower(a_part)) != std::string::npos; }
 
 	inline bool StartsWithI(std::string_view a_text, std::string_view a_prefix)  // Papyrus string == is case-insensitive
 	{
@@ -139,6 +144,17 @@ namespace CoD::Gear
 		return it != inventory.end() && it->second.second && it->second.second->IsWorn();
 	}
 
+	// the AI process still holds it in a hand (Actor.GetEquippedObject). It can outlive the inventory's worn marker:
+	// a drawn bow unequipped at the capture stayed in the hand, was then moved to the bundle and became an invisible
+	// bow the slave kept "holding" (18.12, Hunting Longbow in her hand, the item in her bundle)
+	inline bool InHand(RE::Actor* a_actor, RE::TESForm* a_form)
+	{
+		if (!a_actor || !a_form) {
+			return false;
+		}
+		return a_actor->GetEquippedObject(false) == a_form || a_actor->GetEquippedObject(true) == a_form;
+	}
+
 	// the inventory stack carries an outfit marker: the engine put it there from the actor's (base) outfit
 	inline bool FromOutfit(RE::Actor* a_actor, RE::TESBoundObject* a_object)
 	{
@@ -201,11 +217,15 @@ namespace CoD::Gear
 	inline void UnequipItem(RE::Actor* a_actor, RE::TESForm* a_form, bool a_tight)  // U 89 / 105
 	{
 		auto* object = a_form ? a_form->As<RE::TESBoundObject>() : nullptr;
-		if (!a_actor || !object || !Equipped(a_actor, object)) {
+		if (!a_actor || !object) {
+			return;
+		}
+		const bool hand = InHand(a_actor, object);  // held but not marked worn: the hand still needs the unequip
+		if (!hand && !Equipped(a_actor, object)) {
 			return;
 		}
 		if (auto* manager = RE::ActorEquipManager::GetSingleton()) {
-			manager->UnequipObject(a_actor, object, nullptr, 1, nullptr, false, a_tight, false);
+			manager->UnequipObject(a_actor, object, nullptr, 1, nullptr, false, a_tight, false, hand);  // a hand item: apply now
 		}
 	}
 
@@ -214,11 +234,101 @@ namespace CoD::Gear
 	inline void UnequipLoose(RE::Actor* a, RE::TESForm* f) { UnequipItem(a, f, false); }
 	inline void UnequipTight(RE::Actor* a, RE::TESForm* f) { UnequipItem(a, f, true); }
 
-	// ObjectReference.RemoveItem(form, n, true, other): into another container (silent)
-	inline void MoveItem(RE::TESObjectREFR* a_from, RE::TESBoundObject* a_object, std::int32_t a_count, RE::TESObjectREFR* a_to)
+	// ------------------------------------------------------------------------ taking an item away (R6, audit 19.12)
+	// The one rule for taking an item out of an actor's inventory: never UnequipItem and RemoveItem in the same frame.
+	// Taking a weapon off makes the engine queue her best weapon straight back on, holding its inventory entry; a
+	// RemoveItem in the same frame freed that entry and the queued equip crashed the game on it (Hunting Shortbow,
+	// ActorEquipManager::EquipObject, 18.12). DoM made the two steps as separate frame-synced Papyrus calls, so they
+	// never shared a frame. Here:
+	// - RemoveItem alone for anything worn the normal way: RemoveItem takes an equipped item off itself;
+	// - a "ghost" - a hand still holds it but the inventory entry is no longer marked worn (the invisible bow, 18.12) -
+	//   only when the whole stack leaves: unequipped now (applied at once), removed on a later frame;
+	// - a_wornCopyFirst (part of the stack leaves and DoM unequipped first, so the worn copy is not the one kept on):
+	//   unequipped now, removed on a later frame. Moving spare copies (MoveToBag's count-1) does not set it.
+	// The later step re-resolves both references by handle and skips when either is gone, the actor is dead or deleted,
+	// or a save was loaded since (WorldSession epoch); it moves at most what she still has. Main thread.
+	enum class Away : std::uint8_t
 	{
-		if (a_from && a_object && a_count > 0 && a_to) {
+		kDelete,  // RemoveItem(form, n)
+		kStore,   // RemoveItem(form, n, true, other): into a_to (silent); no a_to = removed, as Papyrus does
+		kDrop     // DropObject(form, n): at the actor's feet
+	};
+
+	inline void RemoveNow(RE::TESObjectREFR* a_from, RE::TESBoundObject* a_object, std::int32_t a_count, Away a_how, RE::TESObjectREFR* a_to)
+	{
+		switch (a_how) {
+		case Away::kDelete:
+			a_from->RemoveItem(a_object, a_count, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+			break;
+		case Away::kStore:
 			a_from->RemoveItem(a_object, a_count, RE::ITEM_REMOVE_REASON::kStoreInContainer, nullptr, a_to);
+			break;
+		case Away::kDrop:
+			{
+				const auto pos = a_from->GetPosition();
+				const auto rot = a_from->GetAngle();
+				a_from->RemoveItem(a_object, a_count, RE::ITEM_REMOVE_REASON::kDropping, nullptr, nullptr, &pos, &rot);
+			}
+			break;
+		}
+	}
+
+	inline void RemoveLater(RE::Actor* a_actor, RE::TESBoundObject* a_object, std::int32_t a_count, Away a_how, RE::TESObjectREFR* a_to, bool a_ghost)
+	{
+		const auto actorHandle = a_actor->GetHandle();
+		const auto toHandle = a_to ? a_to->GetHandle() : RE::ObjectRefHandle{};
+		const bool hadTo = a_to != nullptr;
+		const auto objectID = a_object->GetFormID();
+		const auto epoch = WorldSession::Current();
+		// one step after 100 ms on the main thread (a later frame); returns false = runs once
+		DOMFW::RunEvery(std::chrono::milliseconds(100), [=] {
+			auto  actor = actorHandle.get();
+			auto* object = RE::TESForm::LookupByID<RE::TESBoundObject>(objectID);
+			auto  to = hadTo ? toHandle.get() : RE::NiPointer<RE::TESObjectREFR>{};
+			if (!WorldSession::Valid(epoch) || !actor || !object || actor->IsDeleted() || Forms::IsDeadState(actor.get()) || (hadTo && (!to || to->IsDeleted()))) {
+				logger::info("gear: {:08X} - removal of {:08X} dropped (actor or target gone, dead, or a save was loaded)", actor ? actor->GetFormID() : 0, objectID);
+				return false;
+			}
+			const auto n = std::min(a_count, Count(actor.get(), object));
+			if (n <= 0) {
+				return false;
+			}
+			if (a_ghost && InHand(actor.get(), object) && !Equipped(actor.get(), object)) {
+				logger::info("gear: {:08X} still holds {:08X} - not moved this time", actor->GetFormID(), objectID);
+				return false;
+			}
+			RemoveNow(actor.get(), object, n, a_how, to.get());
+			return false;
+		});
+	}
+
+	inline void TakeAway(RE::TESObjectREFR* a_from, RE::TESBoundObject* a_object, std::int32_t a_count, Away a_how, RE::TESObjectREFR* a_to = nullptr,
+		bool a_wornCopyFirst = false, bool a_tight = false)
+	{
+		if (!a_from || !a_object || a_count <= 0) {
+			return;
+		}
+		if (auto* actor = a_from->As<RE::Actor>()) {
+			const bool whole = a_count >= Count(actor, a_object);
+			const bool worn = Equipped(actor, a_object);
+			const bool hand = InHand(actor, a_object);
+			const bool ghost = whole && hand && !worn && !actor->IsPlayerRef();
+			if (ghost || (a_wornCopyFirst && !whole && (worn || hand))) {
+				UnequipItem(actor, a_object, a_tight);
+				logger::info("gear: {:08X} - {:08X} unequipped now, taken away on a later frame ({})", actor->GetFormID(), a_object->GetFormID(),
+					ghost ? "held but not worn" : "part of the stack");
+				RemoveLater(actor, a_object, a_count, a_how, a_to, ghost);
+				return;
+			}
+		}
+		RemoveNow(a_from, a_object, a_count, a_how, a_to);
+	}
+
+	// ObjectReference.RemoveItem(form, n, true, other): into another container (silent), by the rule above
+	inline void MoveItem(RE::TESObjectREFR* a_from, RE::TESBoundObject* a_object, std::int32_t a_count, RE::TESObjectREFR* a_to, bool a_tight = false)
+	{
+		if (a_to) {
+			TakeAway(a_from, a_object, a_count, Away::kStore, a_to, false, a_tight);
 		}
 	}
 

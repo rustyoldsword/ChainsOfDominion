@@ -379,11 +379,30 @@ namespace CoD::Rest::Detail
 			return false;
 		}
 
+		bool HasFunction(const RE::BSTSmartPointer<RE::BSScript::Object>& a_object, const char* a_fn)
+		{
+			for (auto* type = a_object ? a_object->GetTypeInfo() : nullptr; type; type = type->GetParent()) {
+				auto* it = type->GetMemberFuncIter();
+				for (std::uint32_t i = 0; it && i < type->GetNumMemberFuncs(); ++i) {
+					if (it[i].func && _stricmp(it[i].func->GetName().c_str(), a_fn) == 0) {
+						return true;
+					}
+				}
+			}
+			return false;
+		}
+
 		// A 1926-1934: "<name> home was <cell>" / "camp was" through the HSH script on the alias (soft: only when it is one)
 		void TellHome(RE::Actor* a_actor, RE::BSTSmartPointer<RE::BSScript::Object> a_cell)
 		{
 			auto* vm = Vm::Get();
 			if (!vm || !IsScript(a_cell, "phhshPortableCellScript")) {
+				return;
+			}
+			// Deviation: Home Sweet Home NG's phhshPortableCellScript (HSH 1.33b) has no GetNameCellRef / IsInDoorCell;
+			// DoM's call was a Papyrus error there. No line is shown then (the alias and DOMActorHasHSHCell are kept).
+			if (!HasFunction(a_cell, "GetNameCellRef") || !HasFunction(a_cell, "IsInDoorCell")) {
+				logger::info("persona: {:08X} - her HSH cell script has no GetNameCellRef / IsInDoorCell: no \"home was\" line", a_actor->GetFormID());
 				return;
 			}
 			const auto id = a_actor->GetFormID();
@@ -535,4 +554,10 @@ namespace CoD::Rest
 {
 	void ReadMemories(RE::Actor* a_actor) { Detail::SetMemories(a_actor, true); }
 	void LoadHome(SKSE::SerializationInterface* a_serde, std::uint32_t a_version, std::uint32_t) { Detail::LoadHome(a_serde, a_version); }
+	void ForgetHome(RE::Actor* a_actor)
+	{
+		if (a_actor) {
+			Detail::g_home.erase(a_actor->GetFormID());
+		}
+	}
 }

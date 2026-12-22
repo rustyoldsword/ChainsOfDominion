@@ -4,11 +4,14 @@
 #include "Bathing.h"
 #include "Captivity.h"
 #include "Clothes.h"
+#include "CoreLib.h"
 #include "Devices.h"
 #include "Forms.h"
 #include "Interactions.h"
 #include "Mind.h"
+#include "Rest.h"
 #include "Settings.h"
+#include "Sex.h"
 #include "Util.h"
 
 // The DoM behaviour states Captivity does not own: StartBehaviour / EndBehaviour / OnBehaviourUpdate(GameTime) /
@@ -206,7 +209,12 @@ namespace CoD::ActorAlias
 
 		bool WorkplaceBusy(RE::TESObjectREFR* a_ref, RE::Actor* a_self)  // C 3414 IsWorkplaceBusy
 		{
-			for (const auto id : Registry::Captives()) {
+			// DoM bug, fixed: C 3419 looked at DOM02's slaves only, though a slaver works too (EnterWork has no is_slave
+			// gate) - a slave and a slaver could take the same ore vein
+			auto ids = Registry::Captives();
+			const auto slavers = Registry::SlaverIDs();
+			ids.insert(ids.end(), slavers.begin(), slavers.end());
+			for (const auto id : ids) {
 				if (id == a_self->GetFormID()) {
 					continue;
 				}
@@ -483,7 +491,7 @@ namespace CoD::ActorAlias
 					Pap(ref, "MoveToMyEditorLocation");
 				}
 			}
-			if (pose >= 0 && !Registry::In(a_actor, "DOMIdleNotAllowed")) {
+			if (pose >= 0 && ActorAlias::CanIdle(a_actor)) {  // A 22864 canIdle (the getter; this file's CanIdle(a, bool) is the setter)
 				Anim(a_actor, pose == 0 ? PoseFor(a_actor, "DOMPoseMalePickup", "DOMPoseFemalePickup", "idlepickup_ground", "idlepickup_ground")
 										: PoseFor(a_actor, "DOMPoseMaleCleaning", "DOMPoseFemaleCleaning", "IdleLooseSweepingStart", "IdleLooseSweepingStart"));
 			}
@@ -495,7 +503,7 @@ namespace CoD::ActorAlias
 
 		void AnimSweep(RE::Actor* a_actor)  // A 8330
 		{
-			if (!Registry::In(a_actor, "DOMIdleNotAllowed")) {
+			if (ActorAlias::CanIdle(a_actor)) {  // A 8331 canIdle
 				Anim(a_actor, PoseFor(a_actor, "DOMPoseMaleBroom", "DOMPoseFemaleBroom", "IdleLooseSweepingStart", "IdleLooseSweepingStart"));
 			}
 		}
@@ -654,8 +662,10 @@ namespace CoD::ActorAlias
 	std::string StrugglePose(const std::string& a_pose)  // AN 2109 GetTieupStrugglePose
 	{
 		if (a_pose.starts_with("ZapWriPose") || a_pose.starts_with("DOMZapWriPose")) {
+			// port bug, fixed 18.12: the "DOM" of DOMZapWriPoseNN was carried over, but no FNIS list declares a
+			// DOMZapWriStruggleNN - DoM returns ZAP's ZapWriStruggleNN (AN 2110-2114), so tied captives never struggled
 			const auto at = a_pose.find("ZapWriPose") + 10;
-			return std::string(a_pose.starts_with("DOM") ? "DOM" : "") + "ZapWriStruggle" + a_pose.substr(at);
+			return "ZapWriStruggle" + a_pose.substr(at);
 		}
 		static const std::pair<const char*, const char*> map[] = { { "ZazAPCAO025", "ZapXCrossStruggle01" }, { "ZapXCrossPose01", "ZapXCrossStruggle01" },
 			{ "ZapXCrossPose01b", "ZapXCrossStruggle01" }, { "ZapXCrossPose02", "ZapXCrossStruggle02" }, { "ZazAPCAO051", "DOMZazAPCAO053" },
@@ -1276,6 +1286,14 @@ namespace CoD::ActorAlias
 		}
 	}
 
+	namespace
+	{
+		void UnloadAllTrainees(RE::Actor* a_trainer);        // A 11936, below
+		void EnterGuardCamp(RE::Actor* a_actor);             // A 6222, below
+		void DropTraineesAndComeBack(RE::Actor* a_actor);    // A 6198, below
+		constexpr float kHshTimeoutDays = 0.5f / 24.0f;      // an HSH answer not come after 30 game minutes is given up
+	}
+
 	void UpdateStateGameTime(RE::Actor* a_actor, Slave& s)
 	{
 		auto* m = MindOf(a_actor);
@@ -1325,7 +1343,9 @@ namespace CoD::ActorAlias
 			}
 			break;
 		case State::FollowTrainer:  // A 19425
-			if (!ActorOf(s.trainer)) {
+			// the trainer must still be one (a captive trainer or a slaver), not only exist: a slaver whose release was
+			// missed would be followed as a corpse
+			if (auto* trainer = ActorOf(s.trainer); !trainer || Forms::IsDeadState(trainer) || !(IsCaptive(trainer) || Slavers::IsSlaver(trainer))) {
 				EnterFollowPlayer(a_actor);
 			}
 			break;
@@ -1410,6 +1430,13 @@ namespace CoD::ActorAlias
 			break;
 		case State::Travel:  // A 21500
 		{
+			// a Home Sweet Home answer of the arrival below is awaited (DoM's call blocked this update until it returned);
+			// one that never came is given up after 30 game minutes (game time: not while the game is paused) and the
+			// arrival is handled again
+			if (s.hshToken != 0 && GameDays() - s.hshSince < kHshTimeoutDays) {
+				break;
+			}
+			s.hshToken = 0;
 			auto* camp = Ref(s.camp);
 			if (camp && Together(a_actor, camp, 150.0f)) {
 				const int mode = Registry::Rank(a_actor, "DOMTravelMode");
@@ -1418,18 +1445,12 @@ namespace CoD::ActorAlias
 				} else if (mode == 1) {
 					Enter(a_actor, State::Punishing, "at camp: punish");
 				} else if (mode == 2) {
-					Enter(a_actor, State::Guard, "at camp: guard");
+					EnterGuardCamp(a_actor);  // A 21512 "guard slaves and join HSH camp if nearby"
 				} else if (mode == 3) {
-					EnterWaitSandbox(a_actor);  // the sexual training at camp is the sex layer's
+					// A 21515 EnterTrainSexTrainees (the sex training is ported, ActorTraining.cpp; the port waited here)
+					Enter(a_actor, State::SexTraining, "at camp: sex training");
 				} else {
-					// A 6198 EnterDropTraineesAndComeBack
-					Notify(a_actor, ActorName(a_actor) + " escorted all slaves to camp and will now come back");
-					for (auto id : s.trainees) {
-						if (auto* t = ActorOf(id)) {
-							Captivity::TieUp(t, "secured at camp");
-						}
-					}
-					EnterFollowPlayer(a_actor);
+					DropTraineesAndComeBack(a_actor);  // A 21516
 				}
 			} else {
 				a_actor->EvaluatePackage();
@@ -1512,7 +1533,13 @@ namespace CoD::ActorAlias
 	// ======================================================================================== the Enter* wrappers
 	void EnterWait(RE::Actor* a_actor) { Captivity::SetBehaviour(a_actor, B::Wait, "order: wait"); }
 	void EnterWaitSandbox(RE::Actor* a_actor) { Captivity::SetBehaviour(a_actor, B::Sandbox, "order: wait and keep busy"); }
-	void EnterFollowPlayer(RE::Actor* a_actor) { Captivity::SetBehaviour(a_actor, B::Follow, "order: follow"); }
+	void EnterFollowPlayer(RE::Actor* a_actor)  // A 6365
+	{
+		if (IsOnDuty(a_actor)) {  // A 6366: a slave on duty stays at her post ("Follow me" does not take her off)
+			return;
+		}
+		Captivity::SetBehaviour(a_actor, B::Follow, "order: follow");
+	}
 
 	// A 6991 EnterFollowPlayerOrTrainer
 	void EnterFollowPlayerOrTrainer(RE::Actor* a_actor)
@@ -1607,6 +1634,210 @@ namespace CoD::ActorAlias
 			}
 		}
 
+		// --- the Home Sweet Home camp (A 6198-6233) ------------------------------------------------------------------
+		// DoM's Papyrus asked HSH and acted on the answer in one go. HSH NG answers through the VM, so the actor keeps a
+		// token while the answer is out; the answer is used only if the token is still hers (no release, load or newer
+		// HSH question in between) and her behaviour state is still the one she asked in (no newer order).
+		std::uint32_t AskHsh(Slave& a_slave)
+		{
+			static std::uint32_t next = 0;
+			if (++next == 0) {
+				next = 1;
+			}
+			a_slave.hshToken = next;
+			a_slave.hshSince = GameDays();
+			return next;
+		}
+
+		Slave* Answered(RE::FormID a_id, std::uint32_t a_token, State a_state)
+		{
+			auto* a = ActorOf(a_id);
+			auto* s = a && IsDomActor(a) ? Find(a) : nullptr;
+			if (!s || s->hshToken != a_token) {
+				return nullptr;
+			}
+			s->hshToken = 0;
+			return s->state == a_state ? s : nullptr;
+		}
+
+		// A 6222 EnterGuardCamp: with an HSH camp in her cell, HSH's camp takes her as its guard (PAHOPortable.StandGuard ->
+		// PHHSHPortableCellScript.SetGuard: "<name> is guarding this camp") and her own behaviour is left as it is (a
+		// slaver arrived at camp stays in "travel" there, as in DoM, and asks again at the next update, A 21512);
+		// without HSH or a camp here: EnterGuard (A 6223-6230)
+		void EnterGuardCamp(RE::Actor* a_actor)
+		{
+			if (!CoreLib::HasHsh()) {  // A 6223 DOM01.HSHStorage == None
+				EnterGuard(a_actor, "", "");
+				return;
+			}
+			auto&            s = Ensure(a_actor);
+			const auto       token = AskHsh(s);
+			const RE::FormID id = a_actor->GetFormID();
+			const State      state = s.state;
+			CoreLib::HshCampAt(a_actor->GetParentCell(), [id, token, state](RE::BGSRefAlias* a_camp) {  // A 6227
+				if (!Answered(id, token, state)) {
+					return;
+				}
+				auto* a = ActorOf(id);
+				if (!a_camp) {
+					EnterGuard(a, "", "");  // A 6228-6230
+					return;
+				}
+				logger::info("behaviour: {} {:08X} - guards the Home Sweet Home camp of her cell (StandGuard)", ActorName(a), id);
+				CoreLib::HshStandGuard(a);  // A 6232
+			});
+		}
+
+		// A 6198-6204 / 6207-6211: no HSH camp - the trainees are tied up and let go where they are, she comes back
+		void DropTraineesHere(RE::Actor* a_actor)
+		{
+			SecureTraineesOf(a_actor, 0);         // A 6201 SecureTrainees
+			UnloadAllTrainees(a_actor);           // A 6202
+			EnterFollowPlayerOrTrainer(a_actor);  // A 6203 EnterFollow
+		}
+
+		// A 6218 HSHStorage.UnloadAllTraineesToCell(self, camp). Deviation: Home Sweet Home NG (HSH 1.33b) has no such
+		// function (DoM's call was a Papyrus error there and the trainees stayed with her). The trainees are handed to
+		// the camp one by one the way DoM hands a captive to HSH (C 2910 DOMToHSH: HSHFlexi.RegisterInCell), here
+		// RegisterInSpecifiedCell(trainee, the camp's cell): HSH takes her out of DoM (phhshDOM.RemoveSlave ->
+		// DOM_Core.ReleaseAlias, which ends the trainee link) into a house slot of the camp. One at a time: HSH refuses
+		// (a notification, a normal return) while another transfer runs (PHHSH.TransferInProgress) and when no house slot
+		// is free. So a running transfer is waited out before each trainee (3 s steps, at most 10 waits that game time
+		// went on in); the first trainee HSH did not take otherwise (no free slot, the place not made ready) ends the
+		// hand-over. The trainees left are dealt with as DoM does without a camp (A 6201-6202), then she comes back
+		// (A 6219 EnterFollow).
+		struct HshDrop : std::enable_shared_from_this<HshDrop>
+		{
+			static constexpr float kRetrySeconds = 3.0f;
+			static constexpr int   kMaxWaits = 10;
+
+			RE::FormID              trainer{ 0 }, cell{ 0 };
+			std::uint32_t           token{ 0 };
+			State                   state{ State::None };
+			std::vector<RE::FormID> trainees;
+			std::size_t             next{ 0 };
+			int                     taken{ 0 }, waits{ 0 };
+			float                   lastWait{ -1.0f };
+
+			Slave* Trainer(RE::Actor*& a_actor) const
+			{
+				a_actor = ActorOf(trainer);
+				auto* s = a_actor && IsDomActor(a_actor) ? Find(a_actor) : nullptr;
+				// she left (release, death, a load) or got another order: the hand-over stops; her trainees stay with
+				// her (an order) or went with her release
+				return s && s->hshToken == token && s->state == state ? s : nullptr;
+			}
+
+			bool IsLeft(RE::FormID a_id) const  // still her trainee, alive and a captive
+			{
+				auto*       t = ActorOf(a_id);
+				const auto* ts = t ? Find(t) : nullptr;
+				return t && IsCaptive(t) && ts && ts->trainer == trainer && !Forms::IsDeadState(t);
+			}
+
+			void Finish(RE::Actor* a_actor, Slave& a_slave, const char* a_why)
+			{
+				a_slave.hshToken = 0;
+				logger::info("behaviour: {} {:08X} - {} of {} trainee(s) handed to the Home Sweet Home camp ({})", ActorName(a_actor), trainer, taken,
+					trainees.size(), a_why);
+				DropTraineesHere(a_actor);  // the rest as without a camp, then she comes back (A 6219)
+			}
+
+			// HSH is busy with another transfer: the same trainee again in a few seconds
+			bool WaitForHsh(RE::Actor* a_actor, Slave& a_slave)
+			{
+				const float day = GameDays();
+				if (day != lastWait) {  // a wait the paused game made does not count
+					lastWait = day;
+					if (++waits > kMaxWaits) {
+						return false;
+					}
+				}
+				a_slave.hshSince = day;
+				Later(a_actor, kRetrySeconds, [self = shared_from_this()](RE::Actor*) { self->Step(); });
+				return true;
+			}
+
+			void Step()
+			{
+				RE::Actor* a = nullptr;
+				auto*      s = Trainer(a);
+				if (!s) {
+					return;
+				}
+				while (next < trainees.size() && !IsLeft(trainees[next])) {
+					++next;
+				}
+				if (next >= trainees.size()) {
+					Finish(a, *s, "all done");
+					return;
+				}
+				if (CoreLib::HshTransferBusy()) {
+					if (!WaitForHsh(a, *s)) {
+						Finish(a, *s, "Home Sweet Home stayed busy");
+					}
+					return;
+				}
+				const RE::FormID id = trainees[next];
+				s->hshSince = GameDays();
+				CoreLib::HshRegisterInCell(ActorOf(id), RE::TESForm::LookupByID<RE::TESObjectCELL>(cell), [self = shared_from_this(), id]() {
+					RE::Actor* a2 = nullptr;
+					auto*      s2 = self->Trainer(a2);
+					if (!s2) {
+						return;
+					}
+					if (!self->IsLeft(id)) {  // HSH took her (she is out of DoM now) or she is gone
+						++self->taken;
+						++self->next;
+						self->Step();
+					} else if (CoreLib::HshTransferBusy()) {  // another transfer began before ours ran: try her again
+						if (!self->WaitForHsh(a2, *s2)) {
+							self->Finish(a2, *s2, "Home Sweet Home stayed busy");
+						}
+					} else {
+						self->Finish(a2, *s2, "Home Sweet Home refused one (no free slot)");  // stop at the first refusal
+					}
+				});
+			}
+		};
+
+		// A 6198 EnterDropTraineesAndComeBack
+		void DropTraineesAndComeBack(RE::Actor* a_actor)
+		{
+			Notify(a_actor, ActorName(a_actor) + " escorted all slaves to camp and will now come back");  // A 6199
+			if (!CoreLib::HasHsh()) {  // A 6200
+				DropTraineesHere(a_actor);
+				return;
+			}
+			auto&            s = Ensure(a_actor);
+			const auto       token = AskHsh(s);
+			const RE::FormID id = a_actor->GetFormID();
+			const State      state = s.state;
+			auto*            cell = a_actor->GetParentCell();
+			const RE::FormID cellID = cell ? cell->GetFormID() : 0;
+			CoreLib::HshCampAt(cell, [id, token, state, cellID](RE::BGSRefAlias* a_camp) {  // A 6206
+				auto* trainer = ActorOf(id);
+				auto* slave = trainer && IsDomActor(trainer) ? Find(trainer) : nullptr;
+				if (!slave || slave->hshToken != token) {
+					return;
+				}
+				if (!a_camp) {  // A 6207-6211
+					slave->hshToken = 0;
+					if (slave->state == state) {
+						DropTraineesHere(trainer);
+					}
+					return;
+				}
+				auto drop = std::make_shared<HshDrop>();
+				drop->trainer = id;
+				drop->cell = cellID;
+				drop->token = token;
+				drop->state = state;
+				drop->trainees = slave->trainees;
+				drop->Step();
+			});
+		}
+
 		// A 6139 EnterJailTravel: the jail menu's 1..6 = stand, wait around, tied up, cuffed back, cuffed front, cuffed
 		// crossed. DoM bug, fixed: DoM stored 4..6 as ranks 1..3 (imode - 3), so on arrival the cuffed choices became
 		// stand / sandbox / restrained and the cuffs came off again (A 6143-6161, 6094-6136); they are the cuffed-stand
@@ -1655,6 +1886,7 @@ namespace CoD::ActorAlias
 		void EnterGotoCamp(RE::Actor* a_actor)  // A 7096
 		{
 			auto& s = Ensure(a_actor);
+			s.hshToken = 0;  // a new "go to camp": the answer of an older arrival (HSH camp / drop-off) is not used
 			for (auto id : s.trainees) {  // GatherTrainees (A 11531) + CuffTrainees (A 11545, travelCuffsToggle)
 				if (auto* t = ActorOf(id)) {
 					Captivity::SetFollowMode(t, 0);
@@ -1678,6 +1910,9 @@ namespace CoD::ActorAlias
 				a_mode = 1;
 			}
 			Registry::SetRank(a_actor, "DOMTravelMode", a_mode);
+			if (auto* pending = Find(a_actor)) {
+				pending->hshToken = 0;  // a new travel order: the answer of an older arrival is not used
+			}
 			const auto* s = Find(a_actor);
 			static constexpr const char* text[] = { " will travel to camp and then wait there", " will travel to camp and punish slaves",
 				" will travel to camp and guard slaves", " will travel to camp and train slaves sexually", " will escort slaves to camp and then come back" };
@@ -1710,7 +1945,7 @@ namespace CoD::ActorAlias
 		bool DoPoseOrder(RE::Actor* a_actor, RE::Actor* a_abuser, const PoseOrder& a_order, const std::string& a_explicit = {})
 		{
 			auto* m = MindOf(a_actor);
-			if (!m || !IsCaptive(a_actor)) {
+			if (!m || !IsDomActor(a_actor)) {  // a slave or a slaver (the slaver menu's orders, K 984 -> DOMDoOrderMenu)
 				return false;
 			}
 			if (!m->WillObey(15, a_order.facet, a_order.training)) {
@@ -1821,29 +2056,49 @@ namespace CoD::ActorAlias
 			}
 		}
 
-		void SetActorToJoin(RE::Actor* a_slaver)
+		// A trainer is a captive (a slave promoted to slave master, the farm overseer) or a recruited slaver of DOM01:
+		// the thug dialogue (DOMThugLoadSlave, DOMThugListSlaves, DOMThugGatherSlaves, DOMThugSecureSlaves,
+		// DOMThugRestrainSlaves, DOMThugUnloadAllSlaves) calls these DOM_Actor functions on a slaver alias, and the slave's
+		// DOMThugLoadThisSlave makes the slaver her trainer (A 11003 SetTrainerFromDialogue). The port served captives
+		// only, so a slaver never got trainees (19.12 "slaver trainees are not ported"). A slaver is a DoM actor with its
+		// own alias state, mind and behaviour states (punish / sex-train trainees, guard, camp: RestSlavers.cpp).
+		bool IsTrainerActor(RE::Actor* a_actor)
+		{
+			return a_actor && !Forms::IsDeadState(a_actor) && (IsCaptive(a_actor) || Slavers::IsSlaver(a_actor));
+		}
+
+		void ListTrainees(RE::Actor* a_actor);  // A 11325, below
+
+		void SetActorToJoin(RE::Actor* a_slaver)  // C 10250
 		{
 			if (auto* old = ActorOf(g_actorToJoin)) {
-				Registry::Remove(old, "DOMSlaverLoadSlave");
+				ListTrainees(old);                             // C 10252 _actor_to_join.ListTraineeNames()
+				Registry::Remove(old, "DOMSlaverLoadSlave");  // C 10253
 			}
-			g_actorToJoin = a_slaver ? a_slaver->GetFormID() : 0;
+			g_actorToJoin = a_slaver ? a_slaver->GetFormID() : 0;  // C 10255
 			if (a_slaver) {
-				Registry::SetRank(a_slaver, "DOMSlaverLoadSlave", 1);
-				SetSlaverLoadGlobal(1.0f);
+				Registry::SetRank(a_slaver, "DOMSlaverLoadSlave", 1);  // C 10256
+				SetSlaverLoadGlobal(1.0f);                            // C 10257
+				logger::info("trainer: {} {:08X} loads trainees (DOMSlaverLoadSlave 1)", a_slaver->GetDisplayFullName(), a_slaver->GetFormID());
 			}
 		}
 
-		void ResetActorToJoin(RE::Actor* a_actor)
+		void ResetActorToJoin(RE::Actor* a_actor)  // C 10264 ResetActorToJoin / 10272 ResetDOMActorToJoin
 		{
-			if (!a_actor || a_actor->GetFormID() != g_actorToJoin) {
+			if (!a_actor || a_actor->GetFormID() != g_actorToJoin) {  // C 10273
 				return;
 			}
-			Registry::Remove(a_actor, "DOMSlaverLoadSlave");
-			g_actorToJoin = 0;
-			SetSlaverLoadGlobal(0.0f);
+			if (!Forms::IsDeadState(a_actor)) {
+				ListTrainees(a_actor);  // C 10277
+			}
+			Registry::Remove(a_actor, "DOMSlaverLoadSlave");  // C 10279 / 10283
+			g_actorToJoin = 0;                                 // C 10281
+			SetSlaverLoadGlobal(0.0f);                         // C 10285
+			logger::info("trainer: {} {:08X} stops loading trainees (DOMSlaverLoadSlave 0)", a_actor->GetDisplayFullName(), a_actor->GetFormID());
 		}
 
-		void RemoveTrainer(RE::Actor* a_actor)  // A 11074
+		// a_clearing: her own BeforeClear (released or dead, A 1221 with before_clear_is_busy)
+		void RemoveTrainer(RE::Actor* a_actor, bool a_clearing = false)  // A 11074
 		{
 			auto* s = Find(a_actor);
 			if (!s || !s->trainer) {
@@ -1851,32 +2106,68 @@ namespace CoD::ActorAlias
 			}
 			s->trainer = 0;
 			Registry::Remove(a_actor, "DOMSlaveHasTrainer");
+			if (a_clearing || Forms::IsDeadState(a_actor)) {  // A 11085-11090: no message, look-at and target cleared
+				LookAt(a_actor, nullptr);
+				ForceTarget(a_actor, nullptr);
+				return;
+			}
 			auto* m = MindOf(a_actor);
 			Notify(a_actor, ActorName(a_actor) + " " + (m ? m->actorBeVerb : "is") + " back at " + (m ? m->GetOwnerPossessive() : "her") + " service");
 			LookAt(a_actor, nullptr);
 			ForceTarget(a_actor, Owner(a_actor));
 		}
 
-		void SeparateFromTrainer(RE::Actor* a_actor)  // A 10994
+		void SeparateFromTrainer(RE::Actor* a_actor, bool a_clearing = false)  // A 10994
 		{
 			auto* s = Find(a_actor);
 			if (auto* trainer = s ? ActorOf(s->trainer) : nullptr) {
 				if (auto* ts = Find(trainer)) {
-					std::erase(ts->trainees, a_actor->GetFormID());
+					std::erase(ts->trainees, a_actor->GetFormID());  // A 10999 actor_trainer.RemoveTrainee(self)
 					Registry::SetRank(trainer, "DOMTraineeCount", static_cast<int>(ts->trainees.size()));
 				}
 			}
-			RemoveTrainer(a_actor);
+			RemoveTrainer(a_actor, a_clearing);
+		}
+
+		void UnloadAllTrainees(RE::Actor* a_trainer)  // A 11936 (the order bus of DOMSendEvt: the same call per trainee)
+		{
+			auto* s = Find(a_trainer);
+			if (!s) {
+				return;
+			}
+			for (auto id : std::vector<RE::FormID>(s->trainees)) {
+				if (auto* t = ActorOf(id)) {
+					SeparateFromTrainer(t);  // A 11946
+				}
+			}
+			if (auto* again = Find(a_trainer)) {  // a trainee that pointed elsewhere (A 11189 RemoveTrainee drops it all the same)
+				again->trainees.clear();
+				Registry::SetRank(a_trainer, "DOMTraineeCount", 0);
+			}
+		}
+
+		void GatherTrainees(RE::Actor* a_trainer)  // A 11531
+		{
+			const auto* s = Find(a_trainer);
+			for (auto id : s ? std::vector<RE::FormID>(s->trainees) : std::vector<RE::FormID>{}) {
+				if (auto* t = ActorOf(id)) {
+					Captivity::SetFollowMode(t, 0);             // A 11536
+					Enter(t, State::FollowTrainer, "gathered");  // A 11537 EnterFollowTrainer
+					ResetPose(t);                                // A 11538 Anim_IdleReset
+					LookAt(t, a_trainer);                        // A 11539
+				}
+			}
 		}
 
 		void SetTrainer(RE::Actor* a_actor, RE::Actor* a_trainer)  // A 11011 + 11065 AddTrainer + 11117 AddTrainee
 		{
-			if (!a_trainer || a_trainer == a_actor || !IsCaptive(a_actor) || !IsCaptive(a_trainer)) {
+			if (!a_trainer || a_trainer == a_actor || !IsCaptive(a_actor) || !IsTrainerActor(a_trainer)) {
 				return;
 			}
 			auto& ts = Ensure(a_trainer);
 			if (ts.trainees.size() >= 128) {
 				Notify(a_trainer, "Maximum number of trainees reached for " + ActorName(a_trainer));
+				ResetActorToJoin(a_trainer);  // A 11097 / 11120 DOM01.ResetDOMActorToJoin(self)
 				return;
 			}
 			auto& s = Ensure(a_actor);
@@ -1889,6 +2180,11 @@ namespace CoD::ActorAlias
 				ts.trainees.push_back(a_actor->GetFormID());
 			}
 			Registry::SetRank(a_trainer, "DOMTraineeCount", static_cast<int>(ts.trainees.size()));
+			logger::info("trainer: {} {:08X} now trains {} {:08X} ({} trainee(s){})", a_trainer->GetDisplayFullName(), a_trainer->GetFormID(),
+				a_actor->GetDisplayFullName(), a_actor->GetFormID(), ts.trainees.size(), Slavers::IsSlaver(a_trainer) ? ", a slaver" : "");
+			if (ts.trainees.size() >= 128) {
+				ResetActorToJoin(a_trainer);  // A 11112 / 11135: full - the loading ends
+			}
 			s.target = 0;
 			Enter(a_actor, State::FollowTrainer, "new trainer");
 		}
@@ -1911,11 +2207,7 @@ namespace CoD::ActorAlias
 				Registry::SetRank(a_actor, faction, 2);
 			} else {
 				Answer(a_actor, "Yes", CurrentTrainer(a_actor));
-				for (auto id : std::vector<RE::FormID>(s.trainees)) {  // UnloadAllTrainees (A 11936)
-					if (auto* t = ActorOf(id)) {
-						SeparateFromTrainer(t);
-					}
-				}
+				UnloadAllTrainees(a_actor);  // A 22192
 				EnterFollowPlayer(a_actor);
 				Registry::SetRank(a_actor, faction, 1);
 			}
@@ -1924,27 +2216,54 @@ namespace CoD::ActorAlias
 
 		void ListTrainees(RE::Actor* a_actor)  // A 11325
 		{
-			const auto* s = Find(a_actor);
+			if (!a_actor) {
+				return;
+			}
 			auto*       m = MindOf(a_actor);
+			const bool  slave = m && m->is_slave();  // A 11332 mind.is_slave: a slave master; a slaver's mind is_slaver
 			const auto  title = m ? m->getTitle() + " " : std::string{};
+			auto*       s = Find(a_actor);
 			std::vector<std::string> names;
-			for (auto id : s ? s->trainees : std::vector<RE::FormID>{}) {
-				if (auto* t = ActorOf(id)) {
-					names.push_back(ActorName(t));
+			for (auto id : s ? std::vector<RE::FormID>(s->trainees) : std::vector<RE::FormID>{}) {
+				auto* t = ActorOf(id);
+				if (!t || !IsCaptive(t)) {  // A 11382 CheckTrainee: a trainee whose alias is empty is dropped
+					if (auto* again = Find(a_actor)) {
+						std::erase(again->trainees, id);
+						Registry::SetRank(a_actor, "DOMTraineeCount", static_cast<int>(again->trainees.size()));
+					}
+					continue;
+				}
+				names.push_back(ActorName(t));
+				if (auto& ts = Ensure(t); ts.trainer != a_actor->GetFormID()) {  // A 11388-11391 aTrainee.AddTrainer(self)
+					ts.trainer = a_actor->GetFormID();
+					Registry::SetRank(t, "DOMSlaveHasTrainer", 1);
+					Enter(t, State::FollowTrainer, "trainer checked");
 				}
 			}
 			if (names.empty()) {
-				Notify(a_actor, title + ActorName(a_actor) + " has no Trainees");
+				if (!slave) {  // A 11331-11333: a slave with no trainees says nothing
+					Notify(a_actor, title + ActorName(a_actor) + " has no Trainees");
+				}
 				return;
 			}
 			std::string list = names[0];
 			for (std::size_t i = 1; i < names.size(); ++i) {
 				list += (i + 1 == names.size() ? " and " : ", ") + names[i];
 			}
-			Notify(a_actor, title + ActorName(a_actor) + (names.size() > 1 ? " trainees are " : " trainee is ") + list);
+			if (s = Find(a_actor); s && !s->campName.empty()) {  // A 11358-11364
+				const bool male = m ? (m->actorSex % 2) == 0 : (a_actor->GetActorBase() && a_actor->GetActorBase()->GetSex() == RE::SEX::kMale);
+				list += std::string(male ? ". His" : ". Her") + " camp is in " + s->campName;
+			}
+			if (slave) {  // A 11365-11372
+				Notify(a_actor, title + ActorName(a_actor) + (names.size() > 1 ? " trainees are " : " trainee is ") + list);
+			} else {
+				Notify(a_actor, title + ActorName(a_actor) + " merchandise consist of " + list);
+			}
 		}
 
-		void SecureTrainees(RE::Actor* a_actor, bool a_furniture)  // A 11755 / 11787 (RestrainTrainee / InFurniture)
+		// a_mode: 0 SecureTrainees (A 11755, RestrainTrainee = tie up), 1 RestrainTraineesInFurniture (A 11787),
+		// 2 ChainTrainees (A 11771, ChainTrainee 11895: a pose of DOMTiedUpChained, AN 1283 GetChainPose)
+		void SecureTrainees(RE::Actor* a_actor, int a_mode)
 		{
 			const auto* s = Find(a_actor);
 			bool        any = false;
@@ -1954,7 +2273,10 @@ namespace CoD::ActorAlias
 					continue;
 				}
 				any = true;
-				if (a_furniture) {
+				if (a_mode == 2) {
+					Notify(a_actor, ActorName(a_actor) + " puts " + ActorName(t) + " in pose DOMTiedUpChained");  // A 11898
+					Captivity::Restrain(t, "DOMTiedUpChained", 0, true);                                            // A 11900 EnterChained
+				} else if (a_mode == 1) {
 					static constexpr const char* lists[] = { "DOMTiedUpCaged", "DOMTiedUpCross", "DOMTiedUpPillory", "DOMTiedUpPost", "DOMTiedUpWheel" };
 					const char* list = lists[Mind::RandomInt(0, 4)];  // AN 1389 GetFurniturePose
 					Notify(a_actor, ActorName(a_actor) + " puts " + ActorName(t) + " in pose " + list);
@@ -2002,6 +2324,19 @@ namespace CoD::ActorAlias
 	}
 
 	void WorkOrder(RE::Actor* a_actor, int a_mode) { a_mode == 0 ? EnterSweep(a_actor) : EnterWork(a_actor, a_mode); }
+
+	void ResumePose(RE::Actor* a_actor)  // A 14472
+	{
+		auto& s = Ensure(a_actor);
+		SetPose(s, s.prevQuietPose, s.prevPoseId);
+		Enter(a_actor, State::Pose, "resume posing");
+	}
+
+	void ResumeMasturbate(RE::Actor* a_actor)  // A 14480
+	{
+		const auto& s = Ensure(a_actor);
+		StartMasturbate(a_actor, CurrentTrainer(a_actor), s.prevPoseId < 1000 ? 1000 : s.prevPoseId);
+	}
 	void JailOrder(RE::Actor* a_actor) { EnterJailByMode(a_actor); }
 	void Separate(RE::Actor* a_actor) { SeparateFromTrainer(a_actor); }
 
@@ -2052,9 +2387,11 @@ namespace CoD::ActorAlias
 	void DefineBehaviours()
 	{
 		const auto A = [](std::string_view a_fn, Shim::Handler a_handler) { Shim::On("DOM_Actor", a_fn, std::move(a_handler)); };
+		// the DOM_Actor of a slave slot or of a slaver slot: DoM's Enter* have no is_slave gate (A 6078-7096), and the thug
+		// dialogue (DOMThugOrderGuard, DOMThugSetCamp, DOMThugGotoCamp*) and the slaver menus give them to a slaver
 		const auto self = [](C& c) -> RE::Actor* {
 			auto* actor = c.SelfActor();
-			return IsCaptive(actor) ? actor : nullptr;
+			return IsDomActor(actor) ? actor : nullptr;
 		};
 
 		// --- Enter* (A 6078-7096, 18804-18840) ---
@@ -2062,8 +2399,7 @@ namespace CoD::ActorAlias
 		A("EnterSweep", [self](C& c) { if (auto* a = self(c)) { EnterSweep(a); } });
 		A("EnterGuard", [self](C& c) { if (auto* a = self(c)) { EnterGuard(a, "", ""); } });
 		A("EnterGuardMsg", [self](C& c) { if (auto* a = self(c)) { EnterGuard(a, c.Arg<std::string>(0), c.Arg<std::string>(1)); } });
-		// A 6222 EnterGuardCamp: HSH portable cells are not part of this mod; DoM's own fallback is EnterGuard
-		A("EnterGuardCamp", [self](C& c) { if (auto* a = self(c)) { EnterGuard(a, "", ""); } });
+		A("EnterGuardCamp", [self](C& c) { if (auto* a = self(c)) { EnterGuardCamp(a); } });  // A 6222
 		A("EnterGotoCamp", [self](C& c) { if (auto* a = self(c)) { EnterGotoCamp(a); } });
 		A("EnterJailByMode", [self](C& c) { if (auto* a = self(c)) { EnterJailByMode(a); } });
 		A("EnterJailStand", [self](C& c) { if (auto* a = self(c)) { Enter(a, State::JailStand, "order: jail"); } });
@@ -2193,7 +2529,7 @@ namespace CoD::ActorAlias
 		A("UnSetFurnitureStatus", [self](C& c) { if (auto* a = self(c)) { LeaveFurniture(a, Ensure(a)); } });
 		for (const char* name : { "EnterMasturbateKneeling", "EnterMasturbateLaying", "EnterMasturbateStanding" }) {
 			Shim::On("DOM_Actor", name, [name](C& c) {
-				if (auto* a = c.SelfActor(); IsCaptive(a)) {
+				if (auto* a = c.SelfActor(); IsDomActor(a)) {
 					const std::string_view n(name);
 					DoMasturbate(a, c.Arg<RE::Actor*>(0), n.ends_with("Kneeling") ? "kneel" : n.ends_with("Laying") ? "lay" : "stand");
 				}
@@ -2201,12 +2537,7 @@ namespace CoD::ActorAlias
 		}
 		A("DoMasturbate", [self](C& c) { if (auto* a = self(c)) { DoMasturbate(a, c.Arg<RE::Actor*>(0), c.Arg<std::string>(1)); } });
 		A("StartMasturbate", [self](C& c) { if (auto* a = self(c)) { StartMasturbate(a, c.Arg<RE::Actor*>(0), c.Arg<std::int32_t>(1)); } });
-		A("ResumeMasturbate", [self](C& c) {  // A 14480
-			if (auto* a = self(c)) {
-				const auto& s = Ensure(a);
-				StartMasturbate(a, CurrentTrainer(a), s.prevPoseId < 1000 ? 1000 : s.prevPoseId);
-			}
-		});
+		A("ResumeMasturbate", [self](C& c) { if (auto* a = self(c)) { ResumeMasturbate(a); } });
 		A("IsBreakingMasturbate", [self](C& c) {  // A 13734
 			auto* a = self(c);
 			auto* m = MindOf(a);
@@ -2233,18 +2564,7 @@ namespace CoD::ActorAlias
 				}
 			}
 		});
-		A("EnterDropTraineesAndComeBack", [self](C& c) {
-			if (auto* a = self(c)) {
-				Notify(a, ActorName(a) + " escorted all slaves to camp and will now come back");
-				SecureTrainees(a, false);
-				for (auto id : std::vector<RE::FormID>(Ensure(a).trainees)) {
-					if (auto* t = ActorOf(id)) {
-						SeparateFromTrainer(t);
-					}
-				}
-				EnterFollowPlayer(a);
-			}
-		});
+		A("EnterDropTraineesAndComeBack", [self](C& c) { if (auto* a = self(c)) { DropTraineesAndComeBack(a); } });  // A 6198
 		A("SetCamp", [self](C& c) { if (auto* a = self(c)) { SetCamp(a, nullptr); } });
 		A("SetCampAtRef", [self](C& c) { if (auto* a = self(c)) { SetCamp(a, c.Arg<RE::TESObjectREFR*>(0)); } });
 		A("SetTravelMode", [self](C& c) { if (auto* a = self(c)) { SetTravelMode(a, c.Arg<std::int32_t>(0)); } });
@@ -2257,7 +2577,7 @@ namespace CoD::ActorAlias
 		// --- the Do* pose orders (A 13882-14053) ---
 		for (const auto& p : kPoses) {
 			Shim::On("DOM_Actor", p.fn, [&p](C& c) {
-				if (auto* a = c.SelfActor(); IsCaptive(a)) {
+				if (auto* a = c.SelfActor(); IsDomActor(a)) {
 					DoPoseOrder(a, c.Arg<RE::Actor*>(0), p);
 				}
 			});
@@ -2321,13 +2641,7 @@ namespace CoD::ActorAlias
 			}
 		});
 		A("StartPose", [self](C& c) { if (auto* a = self(c)) { StartPose(Ensure(a)); } });
-		A("ResumePose", [self](C& c) {  // A 14472
-			if (auto* a = self(c)) {
-				auto& s = Ensure(a);
-				SetPose(s, s.prevQuietPose, s.prevPoseId);
-				Enter(a, State::Pose, "resume posing");
-			}
-		});
+		A("ResumePose", [self](C& c) { if (auto* a = self(c)) { ResumePose(a); } });
 		A("SetPose", [self](C& c) { if (auto* a = self(c)) { SetPose(Ensure(a), c.Arg<std::string>(0), c.Arg<std::int32_t>(1)); } });
 		A("GetPose", [](C& c) { const auto* s = Find(c.SelfActor()); c.Return(s ? s->quietPose : std::string{}); });
 		A("GetStrugglePose", [](C& c) { const auto* s = Find(c.SelfActor()); c.Return(s ? s->strugglePose : std::string{}); });
@@ -2382,45 +2696,32 @@ namespace CoD::ActorAlias
 		});
 
 		// --- trainer / trainees ---
+		// the trainer's side: a captive or a recruited slaver (IsTrainerActor)
+		const auto trainerSelf = [](C& c) -> RE::Actor* {
+			auto* actor = c.SelfActor();
+			return IsTrainerActor(actor) ? actor : nullptr;
+		};
 		A("SetTrainer", [self](C& c) { if (auto* a = self(c)) { SetTrainer(a, ScriptActor(c, 0)); } });
-		A("SetTrainerFromDialogue", [self](C& c) { if (auto* a = self(c)) { SetTrainer(a, ActorOf(g_actorToJoin)); } });
-		A("AddTrainee", [self](C& c) { if (auto* a = self(c)) { SetTrainer(ScriptActor(c, 0), a); } });
-		A("AddTraineeFromDialogue", [self](C& c) { if (auto* a = self(c)) { SetTrainer(ScriptActor(c, 0), a); } });
+		A("SetTrainerFromDialogue", [self](C& c) { if (auto* a = self(c)) { SetTrainer(a, ActorOf(g_actorToJoin)); } });  // A 11003
+		A("AddTrainee", [trainerSelf](C& c) { if (auto* a = trainerSelf(c)) { SetTrainer(ScriptActor(c, 0), a); } });
+		A("AddTraineeFromDialogue", [trainerSelf](C& c) { if (auto* a = trainerSelf(c)) { SetTrainer(ScriptActor(c, 0), a); } });
 		A("SeparateFromTrainer", [self](C& c) { if (auto* a = self(c)) { SeparateFromTrainer(a); } });
 		A("RemoveTrainer", [self](C& c) { if (auto* a = self(c)) { SeparateFromTrainer(a); } });
-		A("RemoveTrainee", [self](C& c) { if (auto* t = ScriptActor(c, 0); t && self(c)) { SeparateFromTrainer(t); } });
+		A("RemoveTrainee", [trainerSelf](C& c) { if (auto* t = ScriptActor(c, 0); t && trainerSelf(c)) { SeparateFromTrainer(t); } });
 		A("PromoteToSlaveMaster", [self](C& c) { if (auto* a = self(c)) { PromoteToSlaveMaster(a, true); } });
 		A("DemoteFromSlaveMaster", [self](C& c) { if (auto* a = self(c)) { PromoteToSlaveMaster(a, false); } });
-		A("ListTraineeNames", [self](C& c) { if (auto* a = self(c)) { ListTrainees(a); } });
-		A("LoadTrainee", [self](C& c) { if (auto* a = self(c)) { SetActorToJoin(a); } });  // A 11911 DOM01.SetActorToJoin(self)
-		A("UnloadAllTrainees", [self](C& c) {
-			if (auto* a = self(c)) {
-				for (auto id : std::vector<RE::FormID>(Ensure(a).trainees)) {
-					if (auto* t = ActorOf(id)) {
-						SeparateFromTrainer(t);
-					}
-				}
-			}
-		});
-		A("GatherTrainees", [self](C& c) {  // A 11531
-			if (auto* a = self(c)) {
-				for (auto id : Ensure(a).trainees) {
-					if (auto* t = ActorOf(id)) {
-						Captivity::SetFollowMode(t, 0);
-						Enter(t, State::FollowTrainer, "gathered");
-						LookAt(t, a);
-					}
-				}
-			}
-		});
-		A("SecureTrainees", [self](C& c) { if (auto* a = self(c)) { SecureTrainees(a, false); } });
-		A("RestrainTraineesInFurniture", [self](C& c) { if (auto* a = self(c)) { SecureTrainees(a, true); } });
-		A("PoseTrainees", [self](C& c) { if (auto* a = self(c)) { PoseTrainees(a, "DoExercise"); } });
-		A("DanceTrainees", [self](C& c) { if (auto* a = self(c)) { PoseTrainees(a, "DoDance"); } });
-		A("DisplayTrainees", [self](C& c) { if (auto* a = self(c)) { PoseTrainees(a, "DoSubmissive"); } });
+		A("ListTraineeNames", [trainerSelf](C& c) { if (auto* a = trainerSelf(c)) { ListTrainees(a); } });              // DOMThugListSlaves
+		A("LoadTrainee", [trainerSelf](C& c) { if (auto* a = trainerSelf(c)) { SetActorToJoin(a); } });                // A 11911 (DOMThugLoadSlave)
+		A("UnloadAllTrainees", [trainerSelf](C& c) { if (auto* a = trainerSelf(c)) { UnloadAllTrainees(a); } });     // A 11936 (DOMThugUnloadAllSlaves)
+		A("GatherTrainees", [trainerSelf](C& c) { if (auto* a = trainerSelf(c)) { GatherTrainees(a); } });           // A 11531 (DOMThugGatherSlaves)
+		A("SecureTrainees", [trainerSelf](C& c) { if (auto* a = trainerSelf(c)) { SecureTrainees(a, 0); } });        // A 11755 (DOMThugSecureSlaves)
+		A("RestrainTraineesInFurniture", [trainerSelf](C& c) { if (auto* a = trainerSelf(c)) { SecureTrainees(a, 1); } });  // A 11787 (DOMThugRestrainSlaves)
+		A("PoseTrainees", [trainerSelf](C& c) { if (auto* a = trainerSelf(c)) { PoseTrainees(a, "DoExercise"); } });
+		A("DanceTrainees", [trainerSelf](C& c) { if (auto* a = trainerSelf(c)) { PoseTrainees(a, "DoDance"); } });
+		A("DisplayTrainees", [trainerSelf](C& c) { if (auto* a = trainerSelf(c)) { PoseTrainees(a, "DoSubmissive"); } });
 		A("CuffTrainees", [self](C& c) {
 			if (auto* a = self(c)) {
-				for (auto id : Ensure(a).trainees) {
+				for (const auto list = Ensure(a).trainees; auto id : list) {  // a copy: a punishment may change the list
 					if (auto* t = ActorOf(id); t && !Captivity::HasCuffs(t)) {
 						Captivity::SetCuffs(t, true);
 					}
@@ -2429,7 +2730,7 @@ namespace CoD::ActorAlias
 		});
 		A("ScoldTrainees", [self](C& c) {
 			if (auto* a = self(c)) {
-				for (auto id : Ensure(a).trainees) {
+				for (const auto list = Ensure(a).trainees; auto id : list) {  // a copy: a punishment may change the list
 					if (auto* t = ActorOf(id)) {
 						Interactions::Scold(t, a, "");
 					}
@@ -2438,7 +2739,7 @@ namespace CoD::ActorAlias
 		});
 		A("WhipTrainees", [self](C& c) {
 			if (auto* a = self(c)) {
-				for (auto id : Ensure(a).trainees) {
+				for (const auto list = Ensure(a).trainees; auto id : list) {  // a copy: a punishment may change the list
 					if (auto* t = ActorOf(id)) {
 						Interactions::Punish(t, a, "", "");
 					}
@@ -2466,9 +2767,10 @@ namespace CoD::ActorAlias
 
 		// --- DOM_Keys: the orders of the menus and the dialogue that end here (K <line>) ---
 		const auto K = [](std::string_view a_fn, Shim::Handler a_handler) { Shim::On("DOM_Keys", a_fn, std::move(a_handler)); };
+		// DOMCore.GetActor: a slave or a slaver (K 984 the slaver wheel, K 641 the trainer menus on a slaver)
 		const auto captive = [](C& c) -> RE::Actor* {
 			auto* a = c.Arg<RE::Actor*>(0);
-			return IsCaptive(a) && !InState(a, State::RunningAway) ? a : nullptr;
+			return IsDomActor(a) && !InState(a, State::RunningAway) ? a : nullptr;
 		};
 		K("DOMDoWork", [captive](C& c) {  // K 8229
 			if (auto* a = captive(c)) {
@@ -2551,30 +2853,24 @@ namespace CoD::ActorAlias
 				a->EvaluatePackage();
 			}
 		});
-		K("DOMDoGatherTrainees", [captive](C& c) {
-			if (auto* a = captive(c)) {
-				for (auto id : Ensure(a).trainees) {
-					if (auto* t = ActorOf(id)) {
-						Enter(t, State::FollowTrainer, "gathered");
-					}
-				}
-			}
-		});
-		K("DOMDoListTrainees", [captive](C& c) { if (auto* a = captive(c)) { ListTrainees(a); } });
-		K("DOMDoUnloadTrainees", [captive](C& c) {
-			if (auto* a = captive(c)) {
-				for (auto id : std::vector<RE::FormID>(Ensure(a).trainees)) {
-					if (auto* t = ActorOf(id)) {
-						SeparateFromTrainer(t);
-					}
-				}
-			}
-		});
+		// the trainer menus (K 8942-9060) open for a captive trainer or a slaver (CoreKeys IsDOMTrainer, K 771); these
+		// orders call the trainer's DOM_Actor functions (K 10011-10222, DOMCore.GetActor finds a slaver too, C 2899)
+		const auto trainerArg = [](C& c) -> RE::Actor* {
+			auto* a = c.Arg<RE::Actor*>(0);
+			return IsTrainerActor(a) ? a : nullptr;
+		};
+		K("DOMDoGatherTrainees", [trainerArg](C& c) { if (auto* a = trainerArg(c)) { GatherTrainees(a); } });  // K 10109
+		K("DOMDoListTrainees", [trainerArg](C& c) { if (auto* a = trainerArg(c)) { ListTrainees(a); } });       // K 10011
+		K("DOMDoUnloadTrainees", [trainerArg](C& c) { if (auto* a = trainerArg(c)) { UnloadAllTrainees(a); } });  // K 10156
+		// A 22207 EnterPunishTrainees: a behaviour state of the trainer - a slave master or a slaver (the `captive` test
+		// above is DOMCore.GetActor's: a slave or a slaver)
 		K("DOMDoPunishTrainees", [captive](C& c) { if (auto* a = captive(c)) { Enter(a, State::Punishing, "order: punish trainees"); } });
-		K("DOMDoRestrainTrainees", [captive](C& c) { if (auto* a = captive(c)) { SecureTrainees(a, false); } });
-		K("DOMDoChainTrainees", [captive](C& c) { if (auto* a = captive(c)) { SecureTrainees(a, true); } });
-		K("DOMDoDanceTrainees", [captive](C& c) { if (auto* a = captive(c)) { PoseTrainees(a, "DoDance"); } });
-		K("DOMDoDisplayTrainees", [captive](C& c) { if (auto* a = captive(c)) { PoseTrainees(a, "DoSubmissive"); } });
+		// Port bug, fixed: Restrain sent the tie-up and Chain the furniture; DoM: K 10222 RestrainTraineesInFurniture,
+		// K 10211 ChainTrainees
+		K("DOMDoRestrainTrainees", [trainerArg](C& c) { if (auto* a = trainerArg(c)) { SecureTrainees(a, 1); } });
+		K("DOMDoChainTrainees", [trainerArg](C& c) { if (auto* a = trainerArg(c)) { SecureTrainees(a, 2); } });
+		K("DOMDoDanceTrainees", [trainerArg](C& c) { if (auto* a = trainerArg(c)) { PoseTrainees(a, "DoDance"); } });           // K 10167
+		K("DOMDoDisplayTrainees", [trainerArg](C& c) { if (auto* a = trainerArg(c)) { PoseTrainees(a, "DoSubmissive"); } });  // K 10200
 		K("DOMDoKneel", [captive](C& c) { if (auto* a = captive(c)) { Salute(a, RE::PlayerCharacter::GetSingleton(), Settings::Text("KneelPose"), true); } });
 		K("DOMDoAttention", [captive](C& c) { if (auto* a = captive(c)) { Salute(a, RE::PlayerCharacter::GetSingleton(), Settings::Text("AttentionPose"), true); } });
 		K("DOMDoSalute", [captive](C& c) { if (auto* a = captive(c)) { Salute(a, RE::PlayerCharacter::GetSingleton(), Settings::Text("SalutePose"), true); } });
@@ -2583,7 +2879,53 @@ namespace CoD::ActorAlias
 	// for the leftovers port (ActorRoutes.cpp, RestSlavers.cpp): this file's trainer and on-duty entry points
 	void TrainerOf(RE::Actor* a_trainee, RE::Actor* a_trainer) { SetTrainer(a_trainee, a_trainer); }
 	void Untrain(RE::Actor* a_trainee) { SeparateFromTrainer(a_trainee); }
-	void SecureTraineesOf(RE::Actor* a_trainer, bool a_furniture) { SecureTrainees(a_trainer, a_furniture); }
+	void SecureTraineesOf(RE::Actor* a_trainer, int a_mode) { SecureTrainees(a_trainer, a_mode); }
+	bool CanTrain(RE::Actor* a_actor) { return IsTrainerActor(a_actor); }
+
+	void ReleaseLinks(RE::Actor* a_actor)  // S 491-505 / SM 420-441
+	{
+		if (!a_actor) {
+			return;
+		}
+		CoreLib::ReleaseFromCart(a_actor);  // S 492 / SM 421 DOM01.ReleaseFromCart(akActor.akRef) ; Just in case
+		ResetActorToJoin(a_actor);          // S 493-495 / SM 422-424: GetActorToJoin() == akActor -> ResetDOMActorToJoin
+		Sex::ResetJoin(a_actor);            // S 496-504 / SM 425-433: the three sex join slots
+		// S 509 / SM 441 akActor.DoClear -> BeforeClear (A 1198)
+		const auto* s = Find(a_actor);
+		const auto  trainees = s ? s->trainees.size() : 0;
+		const bool  trained = s && s->trainer;
+		UnloadAllTrainees(a_actor);          // A 1219
+		SeparateFromTrainer(a_actor, true);  // A 1221 (before_clear_is_busy: no "back at her service")
+		if (trainees || trained) {
+			logger::info("trainer: {} {:08X} leaves - {} trainee(s) back to their owner{}", a_actor->GetDisplayFullName(), a_actor->GetFormID(), trainees,
+				trained ? ", parted from her trainer" : "");
+		}
+	}
+
+	void RestoreActorToJoin()  // C 10917 _actor_to_join: a script variable the save kept; here the DOMSlaverLoadSlave rank is
+	{
+		g_actorToJoin = 0;
+		std::vector<RE::Actor*> candidates = Slavers::All();
+		for (auto id : Registry::Captives()) {
+			if (auto* a = ActorOf(id)) {
+				candidates.push_back(a);
+			}
+		}
+		for (auto* a : candidates) {
+			if (!Registry::In(a, "DOMSlaverLoadSlave")) {
+				continue;
+			}
+			if (!g_actorToJoin && IsTrainerActor(a)) {
+				g_actorToJoin = a->GetFormID();
+			} else {
+				Registry::Remove(a, "DOMSlaverLoadSlave");  // a second (or dead) one: only one actor loads at a time (C 10253)
+			}
+		}
+		SetSlaverLoadGlobal(g_actorToJoin ? 1.0f : 0.0f);  // the global and the rank stay together (C 10257 / 10285)
+		if (auto* a = ActorOf(g_actorToJoin)) {
+			logger::info("trainer: {} {:08X} still loads trainees (DOMSlaverLoadSlave)", a->GetDisplayFullName(), a->GetFormID());
+		}
+	}
 	void PoseTraineesOf(RE::Actor* a_trainer, const char* a_order) { PoseTrainees(a_trainer, a_order); }
 	void OnDutyOrder(RE::Actor* a_actor, int a_kind, const std::string& a_msg, const std::string& a_title, int a_workMode)
 	{

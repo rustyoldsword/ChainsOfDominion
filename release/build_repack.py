@@ -20,7 +20,7 @@ ROOT = os.path.dirname(HERE)                                     # <MO2>/work/<p
 MODS = os.path.join(os.path.dirname(os.path.dirname(ROOT)), 'mods')
 STAGE = os.path.join(HERE, 'stage')
 NAME = 'DOM Chains of Dominion'
-VERSION = '0.9.1'
+VERSION = '0.9.2'
 
 DOM = os.path.join(MODS, 'PAH Diary Of Mine')            # Diary of Mine 8.5.6f (author's FOMOD output)
 COD = os.path.join(MODS, 'Chains of Dominion')           # what the owner tested

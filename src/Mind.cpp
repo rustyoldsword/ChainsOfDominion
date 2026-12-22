@@ -282,11 +282,10 @@ namespace CoD::Mind
 			}
 		}
 
-		void PlayIdle(RE::Actor* a_actor, std::string_view a_property)  // akRef.PlayIdle(DOM01.<idle>)
+		// akRef.PlayIdle(DOM01.<idle>) through the one send (R7, 19.12): this copy skipped the Acheron and amputee vetoes
+		void PlayIdle(RE::Actor* a_actor, std::string_view a_property)
 		{
-			if (auto* idle = Forms::PropAs<RE::TESIdleForm>("DOM_Core", a_property); idle && Animations::Allowed(a_actor, a_property)) {
-				Pap(a_actor, "PlayIdle", std::move(idle));
-			}
+			Animations::PlayIdle(a_actor, Forms::PropAs<RE::TESIdleForm>("DOM_Core", a_property), a_property);
 		}
 	}
 
@@ -426,12 +425,22 @@ namespace CoD::Mind
 		return rel ? 4 - static_cast<int>(rel->level.get()) : 0;
 	}
 
+	// DoM bug, fixed (owner 18.12: nothing may take a captive to -3): the angry mood (M 1813) and the resentment of
+	// punishments (DegradeRelationship, M 22253) take the rank down to -3/-4, and Enemy (-3) and Archnemesis (-4) make
+	// the engine treat the captive as hostile whatever its factions say - no talking to it with E, and hitting it only
+	// lowers the rank further (Bandits 18.12). A captive's rank to the player never goes below -2 (Foe), in the engine
+	// and in the mind alike; no DoM dialogue condition tells -3 from -2 (the lowest test is "< -1").
+	static int CaptiveRelationshipRank(RE::Actor* a_actor, int a_rank)
+	{
+		return Registry::IsCaptive(a_actor) ? std::max(a_rank, -2) : a_rank;
+	}
+
 	// Deviation: Actor.SetRelationshipRank writes the relationship of the two actor BASES. For a base shared with other
 	// NPCs (Registry::kSharedBase) nothing is written (owner rule): the mind keeps the rank for its own reads, the
 	// dialogue's GetRelationshipRank conditions keep the old one.
 	void Mind::SetRelationshipRankPlayer(int a_rank)
 	{
-		a_rank = std::clamp(a_rank, -4, 4);
+		a_rank = CaptiveRelationshipRank(akRef, std::clamp(a_rank, -4, 4));
 		relationship_known_ = true;
 		relationship_ = a_rank;
 		const auto* person = Registry::Find(akRef);
@@ -959,8 +968,9 @@ namespace CoD::Mind
 		}
 	}
 
-	// DOM_Actor.canIdle (A 128): DoM also refused while SexLab animated the actor (canIdleSexlab, DOMAnimatingFaction)
-	bool Mind::aa_canIdle() const { return !InFaction("DOMIdleNotAllowed") && (!akRef || Animations::Allowed(akRef, "idle")); }
+	// DOM_Actor.canIdle (A 246-306), the shared getter: this read only DOMIdleNotAllowed and the SexLab scene, so poses
+	// went to slaves who walked, sat, fought, held a weapon or wore cuffs (R1, 19.12)
+	bool Mind::aa_canIdle() const { return ActorAlias::CanIdle(akRef); }
 	bool Mind::aa_canMove() const { return akRef && !Held(akRef) && ActorAlias::CanMove(akRef); }
 	bool Mind::aa_canRunAway() const { return ActorAlias::CanRunAway(akRef); }
 	bool Mind::aa_is_moving() const
@@ -968,11 +978,10 @@ namespace CoD::Mind
 		const auto* state = akRef ? akRef->AsActorState() : nullptr;
 		return state && (state->IsRunning() || state->IsSprinting() || state->IsWalking());
 	}
-	bool Mind::aa_is_bounded() const  // A 4571: restrained, cuffed, an arm device
-	{
-		return akRef && (InFaction("DOMActionTied") || Captivity::HasCuffs(akRef) || InFaction("DOMHasCuffsBack") || InFaction("DOMHasCuffsFront") ||
-							InFaction("DOMHasCuffsCrossed") || InFaction("DOMHasCuffsBoxTied") || aa_has_armbinder() || aa_has_yoke());
-	}
+	// A 4571: restrained, cuffed, an arm device - the shared getter (this copy missed the DD / ZaZ arm devices and worn
+	// restraints DoM counts through has_arms_device and wornRestraints)
+	bool Mind::aa_is_bounded() const { return ActorAlias::IsBounded(akRef); }
+	bool Mind::aa_is_restrained() const { return ActorAlias::IsRestrained(akRef); }
 	bool Mind::aa_is_leashed() const { return InFaction("DOMIsLeashed"); }
 	bool Mind::aa_is_naked() const { return InFaction("DOMIsNaked"); }
 	bool Mind::aa_is_running_away() const { return ActorAlias::IsRunningAway(akRef); }
@@ -1049,7 +1058,8 @@ namespace CoD::Mind
 	// GetShockedPose 1487-1510, the pose of the list by the personality index
 	bool Mind::aa_Anim_CoverSelf()
 	{
-		if (!aa_canIdle() || !IsShamable() || !akRef) {
+		// bound arms cover nothing (18.12): no pose, and no default state for an OAR modesty set either
+		if (!aa_canIdle() || !IsShamable() || !akRef || Devices::ArmsBound(akRef)) {
 			return false;
 		}
 		// DoM's cover poses are fixed full-body idles: a slave who then follows the player slid along with her legs still
@@ -1094,13 +1104,13 @@ namespace CoD::Mind
 	void Mind::aa_Anim_PleaseStop() { ActorAlias::PleaseStop(akRef); }
 	void Mind::aa_Anim_Salute()  // A 8878: Debug.SendAnimationEvent(akRef, DOM01.salutePose) - DOM_Core 420 default, no setting
 	{
-		if (aa_canIdle() && akRef && Animations::Allowed(akRef, "IdleHandsBehindBack") && Captivity::AnimationAllowed(akRef, "IdleHandsBehindBack")) {
-			akRef->NotifyAnimationGraph("IdleHandsBehindBack");
+		if (aa_canIdle()) {
+			Animations::Send(akRef, "IdleHandsBehindBack");
 		}
 	}
 	bool Mind::aa_Anim_Shamed()
 	{
-		if (!aa_canIdle() || !IsShamable() || !akRef) {
+		if (!aa_canIdle() || !IsShamable() || !akRef || Devices::ArmsBound(akRef)) {  // as aa_Anim_CoverSelf
 			return false;
 		}
 		// DoM's shamed list is its cover list again (DOMZaZAPCSHF A1/A2/E3, DOMZaZCoverSelfF): the same still full-body idles
@@ -1116,7 +1126,7 @@ namespace CoD::Mind
 	}
 	bool Mind::aa_Anim_Shocked()
 	{
-		if (!aa_canIdle() || !IsShamable() || !akRef) {
+		if (!aa_canIdle() || !IsShamable() || !akRef || Devices::ArmsBound(akRef)) {  // every shocked pose uses the hands
 			return false;
 		}
 		const bool male = (actorSex % 2) == 0;
@@ -1129,8 +1139,8 @@ namespace CoD::Mind
 
 	void Mind::aa_IdleEvent(std::string_view a_event)  // A 7864 Anim_IdleByString: Debug.SendAnimationEvent when canIdle
 	{
-		if (akRef && aa_canIdle() && !a_event.empty() && Animations::Allowed(akRef, a_event) && Captivity::AnimationAllowed(akRef, a_event)) {
-			akRef->NotifyAnimationGraph(RE::BSFixedString(a_event));
+		if (aa_canIdle()) {
+			Animations::Send(akRef, a_event);
 		}
 	}
 
@@ -1161,7 +1171,7 @@ namespace CoD::Mind
 			SetNextPunishmentReasonSilent(31);  // "being too slow"
 		} else if (state && !state->IsSwimming() && !state->IsFlying() && !akRef->IsOnMount()) {
 			SendNotificationEmotion(name + " " + actorBeVerb + " loosing balance");
-			aa_IdleEvent("DOMBaboDefeatKnockOutStart");
+			ActorAlias::AnimLocal(akRef, "DOMBaboDefeatKnockOutStart");  // A 9084 Anim_LocalByString (not canIdle: she stumbles cuffed or walking)
 			aa_PushMeAway(0.0f);
 		}
 	}
@@ -1181,7 +1191,7 @@ namespace CoD::Mind
 			}
 			if (akRef->IsPlayerTeammate()) {
 				akRef->GetActorRuntimeData().boolBits.reset(RE::Actor::BOOL_BITS::kPlayerTeammate);
-				akRef->StopAlarmOnActor();
+				Forms::StopCombatAlarm(akRef);
 			}
 		} else {
 			SetRank("DOMActionFighting", 1);
@@ -1482,6 +1492,11 @@ namespace CoD::Mind
 			if (auto* actor = RE::TESForm::LookupByID<RE::Actor>(id)) {
 				mind->akRef = actor;
 				mind->relationship_known_ = false;
+				// a save made before the hostility fix: lift a captive at -3/-4 to -2
+				if (const int rank = mind->GetRelationshipRankPlayer(), floor = CaptiveRelationshipRank(actor, rank); floor != rank) {
+					mind->SetRelationshipRankPlayer(floor);
+					logger::info("mind: {} {:08X} relationship to the player {} -> {} (a captive is never hostile)", actor->GetName(), id, rank, floor);
+				}
 				mind->CheckMoodFactions();  // the mood factions as the state says (the Registry re-projects the rest)
 			}
 		}
@@ -1497,7 +1512,9 @@ namespace CoD::Mind
 		std::vector<RE::FormID> gone;
 		for (auto& [id, mindPtr] : g_minds) {
 			auto* actor = RE::TESForm::LookupByID<RE::Actor>(id);
-			if (!actor || !Registry::IsCaptive(actor)) {
+			// a captive's mind and a recruited slaver's (DOM_Mind sits on DOM01's slaver slots too, M 9251 / 9280; the
+			// slave-only parts gate on is_slave inside, as in DoM)
+			if (!actor || !(Registry::IsCaptive(actor) || Registry::IsSlaver(actor))) {
 				continue;
 			}
 			if (Forms::IsDeadState(actor)) {
@@ -1592,6 +1609,50 @@ namespace CoD::Mind
 		m->BeforeClear();
 		logger::info("mind: {} {:08X} released ({}) - mood {}, relationship {}", m->name, m->ref, a_freed ? "freed" : "not freed", MoodName(m->mood_),
 			m->GetRelationshipRankPlayer());
+		g_minds.erase(a_actor->GetFormID());
+		g_clock.erase(a_actor->GetFormID());
+	}
+
+	void OnRecruited(RE::Actor* a_actor, bool a_newActor, const Personality::Profile& a_profile)
+	{
+		if (!a_actor || a_actor->IsPlayerRef()) {
+			return;
+		}
+		auto& slot = g_minds[a_actor->GetFormID()];
+		slot = std::make_unique<Mind>();
+		auto& m = *slot;
+		m.ref = a_actor->GetFormID();
+		m.akRef = a_actor;
+		m.SetDisplayName(a_actor->GetDisplayFullName());  // SM 389 akMind.SetDisplayName
+		m.AfterAssignProfile(a_profile);
+		m.AfterAssign(false, a_newActor, true);  // SM 390: slave = no, the player's = yes
+		m.AdoptKinks(a_profile);                 // SetPersonality's SetKinks(0)
+		g_clock.erase(m.ref);
+		// DOM_PlayerAlias.HasCaptured (the predator skill) belongs to a capture, not a recruit (SM 323 HasRecruited)
+		logger::info("mind: {} {:08X} has a slaver's mind - mood {}, slaver status '{}', personality {}, should fight for the player {}", m.name, m.ref,
+			MoodName(m.mood_), m.slaver_status_name, m.GetPersonalityType(), m.should_fight_for_player());
+	}
+
+	void OnSlaverReleased(RE::Actor* a_actor, bool a_moodReleased)
+	{
+		auto* m = Find(a_actor);
+		if (!m) {
+			return;
+		}
+		if (Forms::IsDeadState(a_actor)) {
+			Forget(a_actor);  // as a dead captive's (Captivity::Release): the body keeps its game state
+			return;
+		}
+		if (a_moodReleased) {
+			// A 1308-1336: the mood a dismissed slaver leaves with (relationship to the player by mood).
+			// DoM bug, fixed: ReleaseOrDelete passes is_freed = true by default, so DOMThugRelease marked a dismissed slaver
+			// a freed slave (is_freed_slave) and BeforeClear wrote DOMHistoryFaction 2 / DOMActorFamilyHistory 5 ("freed
+			// by the player") instead of the slaver's 3 / 4 (M 1266). A slaver is no freed slave here.
+			m->SetMoodReleased(false);
+		}
+		m->BeforeClear();  // M 1234 (DoClear, SM 441)
+		logger::info("mind: {} {:08X} is no longer a slaver - mood {}, relationship {}, DOMHistoryFaction {}", m->name, m->ref, MoodName(m->mood_),
+			m->GetRelationshipRankPlayer(), m->Rank("DOMHistoryFaction"));
 		g_minds.erase(a_actor->GetFormID());
 		g_clock.erase(a_actor->GetFormID());
 	}

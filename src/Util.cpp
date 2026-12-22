@@ -8,6 +8,7 @@
 #include "Registry.h"
 #include "Shim.h"
 #include "Vm.h"
+#include "legacy/Pump.h"
 
 #include <numbers>
 #include <random>
@@ -535,6 +536,36 @@ namespace CoD::Util
 			Vm::CallNative(a_actor, "SheatheWeapon", Vm::Callback{});
 		}
 		// U 227: DoM called StartSneaking on a sneaking actor, which keeps her sneaking; nothing is done for sneaking here
+	}
+
+	bool WeaponOut(RE::Actor* a_actor)
+	{
+		const auto* state = a_actor ? a_actor->AsActorState() : nullptr;
+		return state && state->GetWeaponState() != RE::WEAPON_STATE::kSheathed;
+	}
+
+	void AfterSheathe(RE::Actor* a_actor, const char* a_why, std::function<void()> a_then)
+	{
+		if (!a_actor || !WeaponOut(a_actor)) {
+			a_then();
+			return;
+		}
+		a_actor->DrawWeaponMagicHands(false);
+		logger::info("util: {:08X} weapon out - put away before {}", a_actor->GetFormID(), a_why);
+		const auto handle = a_actor->GetHandle();
+		auto       left = std::make_shared<int>(15);  // 15 x 100 ms
+		auto       then = std::make_shared<std::function<void()>>(std::move(a_then));
+		DOMFW::RunEvery(std::chrono::milliseconds(100), [handle, left, then] {
+			auto actor = handle.get();
+			if (actor && WeaponOut(actor.get()) && --*left > 0) {
+				return true;
+			}
+			if (actor && WeaponOut(actor.get())) {
+				logger::info("util: {:08X} weapon still out after 1.5 s - the animation plays anyway", actor->GetFormID());
+			}
+			(*then)();
+			return false;
+		});
 	}
 
 	float FormAlcoholLevel(RE::TESForm* a_form) { return AlcoholLevel(a_form); }  // EU 36, for the drinks (Rest)

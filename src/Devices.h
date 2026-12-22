@@ -66,6 +66,12 @@ namespace CoD::Devices
 	[[nodiscard]] bool WornPahLeash(RE::Actor* a_actor);       // DOM_PAH.wornLeash (P 425)
 	[[nodiscard]] bool IsPahRestraint(RE::TESForm* a_form);    // DOM_PAH.hasKeywordRestraint (P 445)
 	[[nodiscard]] bool WornArmsDevice(RE::Actor* a_actor);     // DOM_Actor.SetBondageDeviceStatus has_arms_device (A 4706)
+	// her arms are held: a worn device that binds them (DD, ZaZ, HSH, SBC, PAH, the plugin's own) or the cuffs of an
+	// order. No idle that needs the hands is played on her (Animations::Allowed), and our OAR modesty set does not cover
+	[[nodiscard]] bool ArmsBound(RE::Actor* a_actor);
+	// a captive's DOMHasArmsDevice flag (mirrored onto the actor: the OAR modesty set reads it) from what she wears
+	// now; called on every equip / unequip of hers, so a device another mod (DD's own scripts) put on counts at once
+	void RefreshArms(RE::Actor* a_actor);
 	// the sheet flags first, then what is worn (Z 1008-1050: hasPlugAnal / hasPlugVaginal / hasBlindfold / hasMouthGag / hasCuffs)
 	[[nodiscard]] bool HasMouthGag(RE::Actor* a_actor);
 	[[nodiscard]] bool HasBlindfold(RE::Actor* a_actor);

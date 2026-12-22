@@ -19,4 +19,12 @@ namespace CoD::Pah
 	// DoM's training rank with PAH's merged in, as DoM's Get<Stat>FromFaction (P 841-1005): a_index is the training
 	// faction index of DOM_Core.GetTrainingFactionByIndex (0 submission .. 25 combat)
 	[[nodiscard]] int TrainingRank(RE::Actor* a_actor, int a_index);
+	// PAH's capture factions (P 1103 ClearCanBeCaptured, 1110 ClearCanNotBeCaptured, 1118 SetCanNotBeCaptured): nothing
+	// without Paradise Halls, never on the player
+	void ClearCanBeCaptured(RE::Actor* a_actor);
+	void ClearCanNotBeCaptured(RE::Actor* a_actor);
+	void SetCanNotBeCaptured(RE::Actor* a_actor);
+	void SetHasBeenPlayerSlave(RE::Actor* a_actor, int a_rank);  // P 458 SetHasBeenPlayerSlaveFaction
+	// P 1393 ReleaseSlave: Paradise Halls lets its slave go (PAH.GetSlave(akTarget).ReleaseSlave(), by name)
+	void ReleaseSlave(RE::Actor* a_actor);
 }

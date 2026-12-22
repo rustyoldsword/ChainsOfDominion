@@ -354,7 +354,7 @@ namespace DOMFW::Ragdoll
 				g_calm.push_back(std::move(c));
 				if (!g_running) {
 					g_running = true;
-					RunEvery(std::chrono::milliseconds(8), Pump);
+					RunEvery(std::chrono::milliseconds(8), Pump, true);  // only Pump clears g_running (Pump.h, R8)
 				}
 				return RE::BSEventNotifyControl::kContinue;
 			}

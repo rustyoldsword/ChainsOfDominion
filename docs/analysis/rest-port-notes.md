@@ -52,7 +52,8 @@ Shared files touched (each change is small; merge by hand):
 - `src\Clothes.cpp` / `.h`: `#include "Rest.h"`; `OnAdded` asks `Drinks::OnGift` first (A 4948 gift branch); at the end
   `RefreshStatus`, `WearsShameClothes`, `WearsLingerie`, `WearsHeels`.
 - `src\Captivity.cpp`: `#include "Rest.h"`; the DOM_Actor handlers EnterFollowPlayer / EnterFollow / EnterWait /
-  EnterWaitSandbox / ReleaseOrDelete first ask `Slavers::Order` (a slaver alias), else do what they did.
+  EnterWaitSandbox serve a captive or a recruited slaver (`Registry::kSlaver`) through `SetBehaviour`;
+  ReleaseOrDelete on a slaver slot is `Slavers::Dismiss` (19.12: `Slavers::Order` is gone).
 - `src\Util.cpp` / `.h`: `FormAlcoholLevel` (wrapper of the anonymous `AlcoholLevel`).
 - `src\Personality.cpp` / `.h`: `RaceStringOf`, `IsYoungAdultActor`, `IsElderActor`, `IsChildActor` (wrappers).
 - `src\Sex.cpp` / `.h`: `StartPlain` (StartScene for two actors without a mind).
@@ -149,8 +150,15 @@ old tool before the tool change - the main tree moved on after the copy was made
   that need a place (pose, work, jail) come back as wait.
 - WillObey of an NPC / GetTrainingByIndex read the training faction only (the actor's JSON values were read into the
   factions at capture); GetWealthFromJSON answers -1 (8.5.6f's files carry no wealth level).
-- The slaver roster has no script arrays: it is read from the aliases each time. A recruited slaver follows the player
-  through the alias package; nothing else of a slaver is ported (see risks).
+- The slaver roster has no script arrays: it is read from the aliases each time. Since 19.12 a recruited slaver is a
+  DoM actor like a captive (header of `RestSlavers.cpp`): registry flag `kSlaver` with its slot / target alias, a
+  mind (`Mind::OnRecruited`, is_slaver, saved in 'MIND'), the alias state and the behaviour setter (follow, wait,
+  sandbox, guard, camp / travel, punish and sex-train its trainees, the order bus), and its exits (dismiss, release,
+  death, emptied slot, older saves adopted at load). The slaver slots use the same package template as the slave
+  slots (DOM1ActorAliasPackage001 -> DOM0ActorAliasPackageTemplate).
+- A slaver has no bundle here: DOMThugOpenBundle / the bundle key open its inventory (DoM: a bundle of its own).
+- A slaver dismissed in dialogue (A 1296 ReleaseOrDelete, is_freed = true by default) is not marked a freed slave
+  (DoM wrote DOMHistoryFaction 2 / DOMActorFamilyHistory 5): it keeps the slaver's 3 / 4 (M 1266).
 - SBCDOMEnslave: only a filled black soul gem pays (the Black Star route is not used).
 - DOM_MessageWidget: one HUD line per message; font / colour / size / position are kept but not drawn.
 - DOM_MCM: no MCM; the settings file import / export and the debug buttons (ResetAllDiaries, GetSlaverEquipment ...) have
@@ -171,10 +179,9 @@ old tool before the tool change - the main tree moved on after the copy was made
    mood changes and HUD lines among captives. Without SlaveTats the mark calls do nothing (no error expected).
 2. A sack dropped in the world is a non-persistent placed reference (as in DoM): if the cell resets it, the victim stays
    in DoM's hidden cell until the next load, where `OnGameSack` puts her next to the player (`sack: ... is gone with ...`).
-3. Slavers: Recruit / hire work; the thug lines follow, wait, wait-and-keep-busy and release work (Captivity's handlers
-   ask `Slavers::Order`, log `slavers: <name> <id> order '<o>'`); every other thug order (guard, camp, punish, sex,
-   load slaves) calls DOM_Actor natives that serve captives only and does nothing for a slaver. Whether the slaver
-   alias package follows / waits on these ranks is not verified.
+3. Slavers (19.12): every thug order runs the DoM behaviour machine on the slaver (log `captivity: <name> <id> <old>
+   -> <new> (<why>)`, `mind: <name> <id> has a slaver's mind`, `slavers: <name> <id> dismissed|released from slaver slot
+   N`). Not seen in game yet: the slaver's mood swings and friendships now run (DOM_Mind / DOM_Actor gates as in DoM).
 4. Papyrus calls by name to other mods were not run: SlaveTats.simple_add/remove_tattoo, LeashFramework.ApplyLeash /
    DisconnectLeash / UnleashAll / GetLeashHolder, MiscUtil.SetFreeCameraState, the farm manager's Hire / Dismiss, SBC,
    vampirefeedproxy.VampireFeed, Actor.ShowGiftMenu.

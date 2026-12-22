@@ -32,4 +32,27 @@ namespace CoD::CoreLib
 	[[nodiscard]] bool IsASlaver(RE::Actor* a_actor);       // C 3664
 	[[nodiscard]] bool IsAPlayerSlave(RE::Actor* a_actor);  // C 3553
 	[[nodiscard]] std::string SlaveType(RE::Actor* a_actor);  // C 3690 GetSlaveType
+
+	// C 3105 ReleaseFromCart: PAH Slave Cart (pahscCoreScript, PAHSlaveCart.esp 0xD62) takes the actor off its
+	// transport; nothing without the cart mod. DoM calls it "just in case" on every release (SM 421, S 492, P 1397).
+	void ReleaseFromCart(RE::Actor* a_actor);
+
+	// --- Home Sweet Home NG (PAH_HomeSweetHome.esp, C 1481-1505) ---------------------------------------------------
+	// DoM reached HSH through DOM01.HSHStorage (PHHSHStorageFunctions, 0x8402) and its PortableFunctions (PAHOPortable)
+	// / FlexiStorage (PHHSHFlexiStorage, 0x59A2A) scripts; in HSH NG those are native shims of HomeSweetHomeNG.dll,
+	// called here by name through the VM. Everything is soft: without the plugin nothing is called and a_then gets the
+	// "no camp" answer at once. Every a_then runs on the main thread.
+	[[nodiscard]] bool            HasHsh();                                // C 1481 / 1489: DOM01.HSHStorage != None
+	[[nodiscard]] bool            IsHshHouseSlave(RE::Actor* a_actor);    // C 3570: HshHouseSlaveFaction (0x8972)
+	[[nodiscard]] RE::TESFaction* HshKnockedOutFaction();                  // C 1484: PHHSHKnockedOutFaction (0x12DBF9)
+	// A 6206 / 6227 HSHStorage.PortableFunctions.HoldingCellrefForCell(a_cell): the alias of the HSH camp / cell placed
+	// in that cell, nullptr when there is none
+	void HshCampAt(RE::TESObjectCELL* a_cell, std::function<void(RE::BGSRefAlias*)> a_then);
+	void HshStandGuard(RE::Actor* a_guard);  // A 6232 PortableFunctions.StandGuard: the camp of her cell takes her as its guard
+	// C 2916 (DOMToHSH: HSHFlexi.RegisterInCell) for a given cell: HSHFlexi.RegisterInSpecifiedCell(a_slave, a_cell),
+	// which takes a DoM captive out of DoM (phhshDOM.RemoveSlave -> DOM_Core.ReleaseAlias) into a house slot of the
+	// camp. a_then once HSH's latent call returned.
+	void HshRegisterInCell(RE::Actor* a_slave, RE::TESObjectCELL* a_cell, std::function<void()> a_then);
+	// PHHSHStorageFunctions.TransferInProgress (an auto property, read now): HSH refuses every registration meanwhile
+	[[nodiscard]] bool HshTransferBusy();
 }

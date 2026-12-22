@@ -7,12 +7,15 @@
 #include "Clothes.h"
 #include "Devices.h"
 #include "Forms.h"
+#include "Rest.h"
 #include "Settings.h"
 #include "Sex.h"
+#include "Util.h"
 
 // DOM_Actor's alias state, its two update loops and its engine events (contract: docs-actor-contract.md section 1).
-// The DoM state machine (one Papyrus state per behaviour string) is one State per captive here; Captivity's
-// SetBehaviour stays the only behaviour setter and calls back into this file through its Extension.
+// The DoM state machine (one Papyrus state per behaviour string) is one State per DoM actor here - a captive or a
+// recruited slaver (IsDomActor; DOM01's slaver slots carry the same DOM_Actor script). Captivity's SetBehaviour stays
+// the only behaviour setter and calls back into this file through its Extension.
 namespace CoD::ActorAlias
 {
 	namespace
@@ -71,6 +74,7 @@ namespace CoD::ActorAlias
 			if (!s) {
 				return;
 			}
+			s->hshToken = 0;  // a Home Sweet Home answer asked for the old behaviour is not used any more
 			if (s->state != State::None) {
 				const auto old = s->state;
 				EndState(a_actor, *s, old);
@@ -129,6 +133,7 @@ namespace CoD::ActorAlias
 				return false;  // Caged and the rest: Captivity's do_nothing
 			}
 			auto& s = Ensure(a_actor);
+			s.hshToken = 0;  // a new behaviour: a Home Sweet Home answer asked before it is not used
 			s.state = state;
 			StartState(a_actor, s, state);
 			return true;
@@ -240,7 +245,10 @@ namespace CoD::ActorAlias
 			if (now >= a_slave.nextUpdate) {
 				a_slave.nextUpdate = now + std::max(0.5, static_cast<double>(Setting("ActorUpdateTimer")));
 				auto* m = MindOf(a_actor);
-				if (m && !m->is_player_actor()) {
+				// a recruited slaver keeps DoM's gate: it is owned by the player (is_player_slave = true, SM 390
+				// AfterAssign(false, newActor, playerOwned = true)), so A 1694 never ran its slave topics, weather lines and
+				// regeneration - the fix above is for captives
+				if (m && !m->is_player_actor() && !m->is_slaver()) {
 					// DoM bug, fixed: DoM ran the dialogue timers, regeneration, weather and spontaneous topics only when
 					// `!mind.is_player_slave` (A 1694) - a captive of the player never spoke and her timers never ran
 					// down; the guard meant the player actor
@@ -287,9 +295,11 @@ namespace CoD::ActorAlias
 		{
 			using C = Shim::Call;
 			const auto A = [](std::string_view a_fn, Shim::Handler a_handler) { Shim::On("DOM_Actor", a_fn, std::move(a_handler)); };
+			// the alias events of a slaver slot too (DOM_Actor sits on DOM01's slaver aliases): a recruited slaver keeps its
+			// guard / travel / punishing state across cell and game loads as a captive does
 			const auto self = [](C& c) -> RE::Actor* {
 				auto* actor = c.SelfActor();
-				return IsCaptive(actor) ? actor : nullptr;
+				return IsDomActor(actor) ? actor : nullptr;
 			};
 			// A 462 OnLoad: the state's OnBehaviourLoad, the game-time loop in 0.05 game hours
 			A("OnLoad", [self](C& c) {
@@ -328,7 +338,7 @@ namespace CoD::ActorAlias
 				}
 				Pap(a, "SetAlpha", 1.0f, false);
 				if (a->IsInCombat()) {
-					a->StopAlarmOnActor();
+					Forms::StopCombatAlarm(a);
 					a->StopCombat();
 					RE::TESObjectREFR* player = RE::PlayerCharacter::GetSingleton();
 					Pap(a, "Activate", std::move(player), true);
@@ -506,17 +516,23 @@ namespace CoD::ActorAlias
 	}
 	void Later(RE::Actor* a_actor, float a_seconds, std::function<void(RE::Actor*)> a_then)
 	{
-		if (a_actor && IsCaptive(a_actor)) {
+		if (a_actor && IsDomActor(a_actor)) {
 			Ensure(a_actor).later.emplace_back(Now() + a_seconds, std::move(a_then));
 		}
 	}
 
 	bool IsCaptive(RE::Actor* a_actor) { return Registry::IsCaptive(a_actor) && !Forms::IsDeadState(a_actor); }
+	bool IsDomActor(RE::Actor* a_actor)
+	{
+		return a_actor && (Registry::IsCaptive(a_actor) || Registry::IsSlaver(a_actor)) && !Forms::IsDeadState(a_actor);
+	}
 	bool InState(RE::Actor* a_actor, State a_state) { return StateOf(a_actor) == a_state; }
 
+	// A 18171 the behaviour setter: a slave's and a slaver's alike (the thug dialogue's EnterGuard, EnterGotoCamp,
+	// EnterPunishing, EnterSexTraining ... reach a slaver slot, A 6186-6296)
 	bool Enter(RE::Actor* a_actor, State a_state, const char* a_why)
 	{
-		if (!IsCaptive(a_actor) || a_state == State::None) {
+		if (!IsDomActor(a_actor) || a_state == State::None) {
 			return false;
 		}
 		auto& s = Ensure(a_actor);
@@ -530,17 +546,22 @@ namespace CoD::ActorAlias
 		return now && now->state == a_state;
 	}
 
-	void Anim(RE::Actor* a_actor, std::string_view a_event)
+	void Anim(RE::Actor* a_actor, std::string_view a_event) { Animations::Send(a_actor, a_event); }  // the alias' name for it
+
+	void AnimLocal(RE::Actor* a_actor, std::string_view a_event)  // A 7838 Anim_LocalByString
 	{
-		if (a_actor && !a_event.empty() && Animations::Allowed(a_actor, a_event) && Captivity::AnimationAllowed(a_actor, a_event)) {
-			a_actor->NotifyAnimationGraph(RE::BSFixedString(a_event));
+		// canAnimate (3D, no SexLab scene, not mounted) and canAnimateGlobal (DOMAnimatingFaction): CanAnimate holds both
+		if (!a_actor || a_event.empty() || !CanAnimate(a_actor)) {
+			return;
 		}
+		Calm(a_actor);  // A 7843 CalmActorFast
+		Anim(a_actor, a_event);
 	}
 
 	void Calm(RE::Actor* a_actor)  // U 216 CalmActorFast
 	{
 		if (a_actor) {
-			a_actor->StopAlarmOnActor();
+			Forms::StopCombatAlarm(a_actor);
 			if (a_actor->IsInCombat()) {
 				a_actor->StopCombat();
 			}
@@ -616,7 +637,8 @@ namespace CoD::ActorAlias
 	RE::Actor* CurrentTrainer(RE::Actor* a_actor)  // A 11044
 	{
 		const auto* s = Find(a_actor);
-		if (auto* trainer = s ? ActorOf(s->trainer) : nullptr; trainer && IsCaptive(trainer)) {
+		// a slaver of DOM01 trains as well (A 11046: actor_trainer.akRef, whoever the trainer is)
+		if (auto* trainer = s ? ActorOf(s->trainer) : nullptr; trainer && (IsCaptive(trainer) || Slavers::IsSlaver(trainer))) {
 			return trainer;
 		}
 		return Owner(a_actor);
@@ -701,13 +723,122 @@ namespace CoD::ActorAlias
 		return !(state && state->GetSitSleepState() >= RE::SIT_SLEEP_STATE::kWantToSleep);
 	}
 
+	// A 4571 is_bounded getter: __is_restrained (A 4554: DOMHasRestrains; the tie-up sets it with DOMActionTied, A 18588),
+	// IsCuffed (A 6663: the six cuff flags), __has_arms_device / __has_cuffs (A 4702-4710: a worn arm device, worn cuffs)
+	// and the cached __is_bounded (A 4792 SetBoundStatus = wornRestraints; A 6728 EnterRestrainedBehaviour). IsCuffed and
+	// has_arms_device are Devices::ArmsBound (DoM's device list completed there, 18.12); the plugin's rope cuffs are cuffs
+	bool IsBounded(RE::Actor* a_actor)
+	{
+		return a_actor && (IsRestrained(a_actor) || Devices::ArmsBound(a_actor) || Devices::HasCuffs(a_actor) || Captivity::HasCuffs(a_actor) ||
+		                      Devices::WornRestraints(a_actor));
+	}
+
+	// A 4554 is_restrained (__is_restrained, mirrored into DOMHasRestrains by its setter); DOMActionTied is read with it
+	// because the tie-up sets both together (A 18588 / 18690)
+	bool IsRestrained(RE::Actor* a_actor)
+	{
+		return a_actor && (Registry::In(a_actor, "DOMHasRestrains") || Registry::In(a_actor, "DOMActionTied"));
+	}
+
+	namespace
+	{
+		// A 98 canAnimateLocal: not in a DoM animation (DOM_Anim.IsAnimating AN 543 = DOMAnimatingFaction) and not in a
+		// local one (the backing flag DoM cleared for its paired scenes = Animator::Busy here)
+		bool CanAnimateLocal(RE::Actor* a_actor) { return !Registry::In(a_actor, "DOMAnimatingFaction") && !Animator::Busy(a_actor); }
+	}
+
+	// A 246-306 canIdle getter, condition by condition in DoM's order
+	bool CanIdle(RE::Actor* a_actor)
+	{
+		if (!a_actor || Registry::In(a_actor, "DOMIdleNotAllowed")) {  // __canIdle (the setter writes this flag, A 308)
+			return false;
+		}
+		if (!CanAnimateLocal(a_actor)) {  // A 254
+			return false;
+		}
+		if (!a_actor->Is3DLoaded()) {  // A 258
+			return false;
+		}
+		auto* m = MindOf(a_actor);
+		if (m && !m->aa_canIdleSexlab()) {  // A 262 canIdleSexlab (A 124): in a SexLab / OStim scene only when allowed
+			return false;
+		}
+		if (Registry::In(a_actor, "DOMAnimatingFaction")) {  // A 266
+			return false;
+		}
+		// A 270 is_moving (A 340: running, sprinting or moved since the last tick - walking here, Mind::aa_is_moving)
+		if (m && m->aa_is_moving()) {
+			return false;
+		}
+		// A 274 is_walking_on_four. DoM's later exception for a pose or masturbation on four (A 298) comes after this
+		// unconditional refusal and never applies: ported as DoM runs it
+		if (m && m->is_walking_on_four()) {
+			return false;
+		}
+		if (IsBounded(a_actor)) {  // A 278: restrained, cuffs or an arm device
+			return false;
+		}
+		const auto* state = a_actor->AsActorState();
+		if (state && state->IsWeaponDrawn()) {  // A 282
+			return false;
+		}
+		if (a_actor->IsInCombat()) {  // A 286 is_in_combat (OnCombatStateChanged A 3732)
+			return false;
+		}
+		// A 290 is_sitting (OnSit / OnGetUp A 3748-3763) and A 294 GetSleepState() != 0 (any step of lying down, sleeping
+		// or waking): every sit / sleep state but the normal one
+		if (state && state->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) {
+			return false;
+		}
+		if (a_actor->IsOnMount()) {  // A 294
+			return false;
+		}
+		return !(m && m->IsPassedOut());  // A 302
+	}
+
+	// A 315 canIdleSoft: as canIdle's first checks, and restrained (tied) only - cuffs or an arm device do not refuse
+	bool CanIdleSoft(RE::Actor* a_actor)
+	{
+		if (!a_actor || Registry::In(a_actor, "DOMIdleNotAllowed") || !CanAnimateLocal(a_actor)) {
+			return false;
+		}
+		if (auto* m = MindOf(a_actor); m && !m->aa_canIdleSexlab()) {
+			return false;
+		}
+		// A 327 is_restrained: DOMHasRestrains, set together with the tie-up's DOMActionTied (A 18588 / 18690)
+		return !Registry::In(a_actor, "DOMAnimatingFaction") && !IsRestrained(a_actor);
+	}
+
 	bool IsOnDuty(RE::Actor* a_actor) { return IsDuty(StateOf(a_actor)); }
 	bool IsPosing(RE::Actor* a_actor)
 	{
 		const auto st = StateOf(a_actor);
 		return st == State::Pose || st == State::PoseInFurniture;
 	}
+	bool IsMasturbating(RE::Actor* a_actor) { return InState(a_actor, State::Masturbate); }
 	bool IsRunningAway(RE::Actor* a_actor) { return InState(a_actor, State::RunningAway); }
+	bool IsWorkingWithTools(RE::Actor* a_actor)  // A 21354 is_working: set by on_duty_clean, on_duty_work, clean_house, work
+	{
+		const auto st = StateOf(a_actor);
+		return st == State::OnDutyClean || st == State::OnDutyWork || st == State::CleanHouse || st == State::Work;
+	}
+	bool IsTraining(RE::Actor* a_actor)  // A 20552 is_training: set by the trainer's nine states (A 20566-21345)
+	{
+		switch (StateOf(a_actor)) {
+		case State::PunishTrainee:
+		case State::FetchTrainee:
+		case State::Punishing:
+		case State::TrainTrainee:
+		case State::FetchSexTrainee:
+		case State::SexTraining:
+		case State::OrgyTrainees:
+		case State::FetchOrgyTrainees:
+		case State::OrgyTraining:
+			return true;
+		default:
+			return false;
+		}
+	}
 	bool IsStruggling(RE::Actor* a_actor)
 	{
 		const auto* s = Find(a_actor);
@@ -783,6 +914,7 @@ namespace CoD::ActorAlias
 			s.nextFriendCheck = 0.0f;
 			s.loaded3D = false;
 		}
+		RestoreActorToJoin();  // the trainer being loaded, as the save keeps it (it outlived a load of another save before)
 	}
 
 	void Tick()
@@ -792,7 +924,15 @@ namespace CoD::ActorAlias
 			lastSecond = now;
 			DialogueTick();
 		}
-		for (const auto id : Registry::Captives()) {
+		// the two update loops of every DOM_Actor: the captives' and the recruited slavers' (DOM01's slaver slots run the
+		// same DOM_Actor OnUpdate / OnUpdateGameTime, A 1668 / 1715)
+		auto ids = Registry::Captives();
+		for (const auto id : Registry::SlaverIDs()) {
+			if (std::ranges::find(ids, id) == ids.end()) {
+				ids.push_back(id);
+			}
+		}
+		for (const auto id : ids) {
 			auto* actor = ActorOf(id);
 			if (!actor || Forms::IsDeadState(actor)) {
 				continue;
@@ -800,10 +940,13 @@ namespace CoD::ActorAlias
 			auto& s = g_slaves[id];
 			TickOne(actor, s);
 		}
-		// captives that were released or died: their alias state goes (A 1198 BeforeClear: ClearFriends, markers)
+		// captives and slavers that were released or died: their alias state goes (A 1198 BeforeClear: ClearFriends,
+		// markers); a dead trainer keeps it until its release (Captivity::OnDeath -> ReleaseLinks) has sent its trainees
+		// back
 		for (auto it = g_slaves.begin(); it != g_slaves.end();) {
 			auto* actor = ActorOf(it->first);
-			if (!actor || !Registry::IsCaptive(actor) || Forms::IsDeadState(actor)) {
+			const bool held = actor && (Registry::IsCaptive(actor) || Registry::IsSlaver(actor) || Slavers::IsSlaver(actor));
+			if (!actor || !held || (Forms::IsDeadState(actor) && it->second.trainees.empty())) {
 				DeleteRef(it->second.poseMarker);
 				DeleteRef(it->second.camp);
 				if (actor) {

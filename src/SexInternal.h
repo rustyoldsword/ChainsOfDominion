@@ -3,6 +3,7 @@
 #include "Mind.h"
 #include "MindState.h"
 #include "Vm.h"
+#include "legacy/Pump.h"
 
 // Shared by Sex.cpp, SexOStim.cpp and Bathing.cpp only: the DOM_Sexlab steps the OStim path reuses (DoM's DOM_Ostim
 // calls them on DOM_Sexlab too) and small helpers. Main thread unless a function says otherwise.
@@ -68,14 +69,9 @@ namespace CoD::Sex::detail
 		});
 	}
 
-	// a delayed main-thread step: one background sleep, then one task (never re-queued from inside a task)
-	inline void After(std::chrono::milliseconds a_delay, std::function<void()> a_fn)
-	{
-		std::thread([a_delay, fn = std::move(a_fn)]() mutable {
-			std::this_thread::sleep_for(a_delay);
-			SKSE::GetTaskInterface()->AddTask(std::move(fn));
-		}).detach();
-	}
+	// a delayed main-thread step: the shared one (legacy\Pump.h), which drops it after a load (R8) - a bath or a scene
+	// step of the old game never runs in the new one
+	inline void After(std::chrono::milliseconds a_delay, std::function<void()> a_fn) { DOMFW::After(a_delay, std::move(a_fn)); }
 
 	inline std::vector<RE::Actor*> ActorsOf(const RE::BSScript::Variable& a_var)
 	{

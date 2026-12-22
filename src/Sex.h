@@ -38,6 +38,9 @@ namespace CoD::Sex
 	void TrainNPC(RE::Actor* a_actor);
 	// DOM_Core.ResetDOMActor1ToJoinSexlab / the join faction when a scene ends (A 23643)
 	void OnSceneEndJoin(RE::Actor* a_actor);
+	// a released actor leaves every join slot it holds (SM 424-432 / S 495-503: GetActorNToJoinSexlab == akActor ->
+	// ResetDOMActorNToJoinSexlab)
+	void ResetJoin(RE::Actor* a_actor);
 
 	// --- scenes (main thread) -----------------------------------------------------------------------------------------
 	// DOM_Actor.Anim_Sexlab (A 8059): the captive with another actor (player, another captive or an NPC);

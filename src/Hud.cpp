@@ -29,6 +29,10 @@ namespace CoD
 
 			void Run(std::uint8_t a_button) override
 			{
+				// R8: an answer to a question of the game before a load is not acted on in this one
+				if (!WorldSession::Valid(_epoch)) {
+					return;
+				}
 				auto& then = a_button == 0 ? _yes : _no;
 				if (then) {
 					then();
@@ -37,6 +41,7 @@ namespace CoD
 
 		private:
 			std::function<void()> _yes, _no;
+			std::uint64_t         _epoch{ WorldSession::Current() };
 		};
 	}
 

@@ -40,6 +40,13 @@ namespace CoD::Util
 
 	// --- actors (U 148-264) -----------------------------------------------------------------------------------------
 	void CalmActorFast(RE::Actor* a_actor);  // U 216
+	// A weapon or spell out (drawn, drawing, sheathing): an animation played over it leaves the actor "drawn" but unable
+	// to swing (bAnimationDriven stuck - the player after the Acheron capture scene, 18.12). DoM's CalmActor sheathes and
+	// waits a second before every animation; the port sent the animation at once.
+	bool WeaponOut(RE::Actor* a_actor);
+	// Every animation of this mod on the player (and any actor with a weapon out) goes through here: a_then runs at once
+	// when nothing is out, else the weapon is put away and a_then runs once it is (1.5 s at most). Main thread.
+	void AfterSheathe(RE::Actor* a_actor, const char* a_why, std::function<void()> a_then);
 	void StandUpActorFast(RE::Actor* a_actor);  // U 174
 
 	// --- items (EU 36) ----------------------------------------------------------------------------------------------

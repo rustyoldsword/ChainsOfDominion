@@ -1390,7 +1390,9 @@ namespace CoD::Mind
 	{
 		LogTrace("StartBathing");
 		abuse_type = "physical";
-		if (aa_is_bounded()) {  // actor_alias.is_restrained
+		// M 20068 actor_alias.is_restrained: tied / restraint states only - a slave in cuffs or an arm device still bathes
+		// (audit 18.12 row 7: is_bounded refused her)
+		if (aa_is_restrained()) {
 			SendNotificationOrder(Lower(wash_type) == "hose" ? name + " is restrained and will get hosed" : name + " is restrained and can not wash " + actorObjective + "self");
 			return false;
 		}

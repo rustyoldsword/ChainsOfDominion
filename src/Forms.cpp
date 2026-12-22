@@ -1,5 +1,7 @@
 #include "Forms.h"
 
+#include "Vm.h"
+
 #include <nlohmann/json.hpp>
 
 namespace CoD::Forms
@@ -285,5 +287,22 @@ namespace CoD::Forms
 		}
 		const auto life = state->GetLifeState();
 		return life == RE::ACTOR_LIFE_STATE::kDying || life == RE::ACTOR_LIFE_STATE::kDead;
+	}
+
+	void StopCombatAlarm(RE::Actor* a_actor)
+	{
+		if (auto* lists = a_actor ? RE::ProcessLists::GetSingleton() : nullptr) {
+			// the fight reactions are cached per actor pair: a captive whose factions were just changed (enemy factions
+			// out, DunPlayerAllyFaction in) is otherwise still read as the enemy she was. Acheron's pacify does the same
+			// two steps (Defeat.cpp PacifyUnsafe).
+			lists->ClearCachedFactionFightReactions();
+			lists->StopCombatAndAlarmOnActor(a_actor, false);
+			// The two engine calls above are not the whole of Actor.StopCombatAlarm, which is what DoM calls (U 216):
+			// a captive calmed by them alone read the player as an enemy again 4-9 s later with no hit in between
+			// (GetFactionReaction 1, combat state 0, no enemy faction), while the game's own StopCombatAlarm on the same
+			// actor gave reaction 2 at once and it held (owner 19.12, Bandit 000E5F74; seen the same way 18.12 and
+			// 19.12 05:00). The game's own function runs as well, a frame later.
+			Vm::CallNative(a_actor, "StopCombatAlarm", Vm::Callback{});
+		}
 	}
 }

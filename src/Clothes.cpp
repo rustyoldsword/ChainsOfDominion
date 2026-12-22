@@ -15,6 +15,7 @@
 #include "Settings.h"
 #include "Shim.h"
 #include "Vm.h"
+#include "legacy/Pump.h"
 
 #include <random>
 
@@ -113,30 +114,10 @@ namespace CoD::Clothes
 			return race && race->HasKeywordString("ActorTypeNPC");
 		}
 
-		bool CanMove(RE::Actor* a_actor)  // DOM_Actor.canMove: false in every held state
-		{
-			// A 170-205: also not in any scene (a SexLab scene another mod started stripped her: no re-dressing in it),
-			// not passed out, not sleeping - the held-state list alone lost those (16.12)
-			if (!ActorAlias::CanMove(a_actor)) {
-				return false;
-			}
-			const auto* person = Registry::Find(a_actor);
-			if (!person) {
-				return true;
-			}
-			switch (person->behaviour) {
-			case Behaviour::Tied:
-			case Behaviour::Chained:
-			case Behaviour::Restrained:
-			case Behaviour::Fleeing:
-			case Behaviour::Bagged:
-			case Behaviour::Caged:
-			case Behaviour::Pose:
-				return false;
-			default:
-				return true;
-			}
-		}
+		// DOM_Actor.canMove A 170-205: the one shared getter (R7, 19.12) - not held, not in any scene (a SexLab scene
+		// another mod started stripped her: no re-dressing in it), not passed out, not sleeping. This copy also refused a
+		// posing slave, which DoM does not: its pose behaviour sets canMove = true (A 19588)
+		bool CanMove(RE::Actor* a_actor) { return ActorAlias::CanMove(a_actor); }
 
 		// ------------------------------------------------------------------------------- forms and keywords (2)
 		using namespace Gear;  // Items.h: keywords, item types, inventory, equip, values
@@ -146,7 +127,17 @@ namespace CoD::Clothes
 		// on and takes it off itself. Not in DoM, fixed here: being slot 52 with no clothing keyword it read as pubic
 		// hair (ProcessItemSpecial), so every equip pass and strip forced it back on and hid the slave's genitals for good
 		// (Jervar, 08.12). Such a piece is ignored and never special - the wardrobe leaves it to TNG.
-		bool IsTngServiceItem(RE::TESForm* a_form) { return HasKw(a_form, "TNG_Ignored"); }
+		// Fixed 19.12: the keyword alone is not the test. TNG also puts TNG_Ignored on ordinary armor it has nothing to
+		// say about (TAWOBA's Leather Thong C, slot 52, with ClothingPanties and an armor rating), so a rip-off left the
+		// thong on the new slave (owner, Bandit 000E5F75). Only TNG's own forms are its service items.
+		bool IsTngServiceItem(RE::TESForm* a_form)
+		{
+			if (!a_form || !HasKw(a_form, "TNG_Ignored")) {
+				return false;
+			}
+			const auto* file = a_form->GetFile(0);
+			return file && _stricmp(file->GetFilename().data(), "TheNewGentleman.esp") == 0;
+		}
 
 		// TNG equips its cover when a covering piece goes on and removes it only from the unequip event of the last
 		// covering piece. A slave stripped by the wardrobe (RemoveItem straight out of the inventory) kept the cover and
@@ -216,6 +207,21 @@ namespace CoD::Clothes
 			return false;
 		}
 
+		// the underwear keywords of ProcessItemLingerie after ClothingLingerie / ClothingNotLingerie (E 1701-1717)
+		bool HasUnderwearKw(RE::TESForm* a_form)
+		{
+			return HasAnyKw(a_form, { "ClothingUnderwear", "ClothingPanties", "ClothingBra", "Panties", "Bra", "Lingerie", "Underwear", "FemalePanties" });
+		}
+
+		// lingerie by keyword alone, DoM's order (E 1697-1717): ClothingLingerie, then ClothingNotLingerie, then the rest
+		bool IsLingerieByKeyword(RE::TESForm* a_form)
+		{
+			if (HasKw(a_form, "ClothingLingerie")) {
+				return true;
+			}
+			return !HasKw(a_form, "ClothingNotLingerie") && HasUnderwearKw(a_form);
+		}
+
 		bool ProcessItemSpecial(RE::TESForm* a_form)
 		{
 			auto* armor = Armo(a_form);
@@ -232,11 +238,16 @@ namespace CoD::Clothes
 				slots == 0x00200000) {
 				return true;
 			}
-			// slot 52 is pubic hair and 48 / 53-55 the "fill her up" meshes - parts of the body that a strip leaves on. DoM bug,
-			// fixed: it judged by the slot alone, so real clothing in those slots was never taken off either - Beeing
-			// Female's sanitary napkin (52) and tampon (54) stayed on every slave (owner, 05.12). A piece that carries a
-			// clothing or armour keyword is clothing.
-			const bool clothing = HasAnyKw(armor, { "ArmorClothing", "ArmorLight", "ArmorHeavy", "VendorItemClothing", "VendorItemArmor" });
+			// slot 52 is pubic hair and 48 / 53-55 the "fill her up" meshes - parts of the body that a strip leaves on. DoM
+			// masked the slots with 0x2FFF (E 1813), so these two options never matched there; the port made them live
+			// and so must say what such a body part is (audit 19.12, row 11). It is special (never stripped, put back on
+			// tight) only when it is no clothing at all:
+			// - no clothing or armour keyword: Beeing Female's sanitary napkin (52) and tampon (54) carry one and are
+			//   clothing (owner, 05.12);
+			// - no armor rating: a piece that protects is armour;
+			// - no underwear keyword: underwear in those slots follows "Include underwear" like any lingerie.
+			const bool clothing = HasAnyKw(armor, { "ArmorClothing", "ArmorLight", "ArmorHeavy", "VendorItemClothing", "VendorItemArmor" }) ||
+			                      Rating(armor) > 0 || IsLingerieByKeyword(armor);
 			if (Opt("MaskPubicArea") && slots == 0x00400000 && !clothing) {
 				return true;
 			}
@@ -293,7 +304,15 @@ namespace CoD::Clothes
 			if (HasKw(a_form, "ClothingNotLingerie")) {
 				return false;
 			}
-			if (HasAnyKw(a_form, { "ClothingUnderwear", "ClothingPanties", "ClothingBra", "Panties", "Bra", "Lingerie", "Underwear", "FemalePanties" })) {
+			// Fixed 18.12: a piece with an armor rating is armour, not underwear. Object Categorization Framework's KID
+			// (ABA_KW-OCF_ARMO_KID.ini) puts ClothingBra / ClothingPanties on every OCF_BodyTypeUnderwearF top/bottom -
+			// TAWOBA's bikini ARMOR too (Iron Bikini Top II, rating 7) - so a strip or "Keep her naked" left the bikini on
+			// her (DevBench 18.12: IsToBeStripped false, ProcessItemLingerie true, keyword ClothingBra). Only the explicit
+			// ClothingLingerie above still marks armour as underwear.
+			if (Rating(Armo(a_form)) > 0) {
+				return false;
+			}
+			if (HasUnderwearKw(a_form)) {
 				return true;
 			}
 			const auto name = FormName(a_form);
@@ -311,6 +330,12 @@ namespace CoD::Clothes
 				return true;
 			}
 			if (HasKw(a_form, "ClothingNotHeels")) {
+				return false;
+			}
+			// Fixed 19.12 (audit row 12), the rule of the lingerie fix above: a piece with an armor rating is armour, not
+			// heels - armoured boots named "... Heels" were left on and put back on by the "naked" pass. Only the explicit
+			// ClothingHeels above still marks armour as heels.
+			if (Rating(Armo(a_form)) > 0) {
 				return false;
 			}
 			return Contains(FormName(a_form), "heels");
@@ -396,10 +421,7 @@ namespace CoD::Clothes
 			return Captivity::HasCuffs(a_actor) || Devices::HasCuffs(a_actor);
 		}
 
-		bool IsBounded(RE::Actor* a_actor)  // is_restrained || cuffed || an arm device (A 4706 has_arms_device)
-		{
-			return In(a_actor, "DOMHasRestrains") || HasCuffs(a_actor) || Devices::WornArmsDevice(a_actor);
-		}
+		bool IsBounded(RE::Actor* a_actor) { return ActorAlias::IsBounded(a_actor); }  // A 4571, the one shared getter
 
 		bool IsWeaponMineTool(RE::TESForm* a_form)  // E 2039
 		{
@@ -804,12 +826,7 @@ namespace CoD::Clothes
 		}
 
 		// ------------------------------------------------------------------------------------ animations
-		void Anim(RE::Actor* a_actor, std::string_view a_event)
-		{
-			if (a_actor && Animations::Allowed(a_actor, a_event) && Captivity::AnimationAllowed(a_actor, a_event)) {
-				a_actor->NotifyAnimationGraph(RE::BSFixedString(a_event));
-			}
-		}
+		void Anim(RE::Actor* a_actor, std::string_view a_event) { Animations::Send(a_actor, a_event); }  // the one send (R7)
 
 		void AnimStrip(RE::Actor* a_actor)  // A 8352 Anim_Strip; DOM_Animator.GetStripPose (Animations.json lists = these defaults)
 		{
@@ -827,14 +844,11 @@ namespace CoD::Clothes
 			}
 			Anim(a_actor, "DOMZapRedress01");
 			const auto handle = a_actor->GetHandle();
-			std::thread([handle] {  // one delayed task, never re-queued
-				std::this_thread::sleep_for(2s);
-				SKSE::GetTaskInterface()->AddTask([handle] {
-					if (auto actor = handle.get(); actor && actor->Is3DLoaded()) {
-						Anim(actor.get(), "DOMZapRedress02");
-					}
-				});
-			}).detach();
+			DOMFW::After(2s, [handle] {  // the shared delayed step: not after a load (R8)
+				if (auto actor = handle.get(); actor && actor->Is3DLoaded()) {
+					Anim(actor.get(), "DOMZapRedress02");
+				}
+			});
 		}
 
 		// ----------------------------------------------------------------------------------- the bundle (5)
@@ -883,8 +897,10 @@ namespace CoD::Clothes
 					continue;
 				}
 				if (a_equipped) {
-					UnequipTight(a_actor, item.object);
-					MoveItem(a_actor, item.object, item.count, a_bag);
+					// E 249 / 460 / 490 UnEquipItemTight + RemoveItem. Deviation (R6): no unequip in the same frame - the whole
+					// stack leaves, RemoveItem takes a worn item off itself; a held-but-not-worn one is unequipped
+					// (tight) now and moved on a later frame (Gear::TakeAway)
+					MoveItem(a_actor, item.object, item.count, a_bag, true);
 				} else if (!Equipped(a_actor, item.object)) {
 					MoveItem(a_actor, item.object, item.count, a_bag);
 				} else if ((a_spareAmmoToo || !IsAmmo(item.object)) && item.count > 1) {
@@ -1316,20 +1332,32 @@ namespace CoD::Clothes
 			BusyGuard  busy(a_actor);
 			const auto flags = Current(a_actor);
 			const bool wasNaked = IsNaked(a_actor);
+			// A 5253 / 5262 / 5465: a runaway dresses whatever the orders say - the order pass (OnEquipInventory) equips
+			// with EquipInventory()'s defaults while is_running_away (port gap, fixed 19.12: the orders were used)
+			const bool runaway = a_pass == Pass::Order && IsRunningAway(a_actor);
 			if (a_anim && a_pass != Pass::Silent) {
 				const int  bits = InventoryBits(a_actor);
 				const bool clothesInInventory = (bits & 1) != 0, bodyArmorInInventory = (bits & 32) != 0;
+				const bool bodyArmorOn = Registry::Rank(a_actor, "DOMHasBodyArmor") > 1;
 				if (!wasNaked) {
-					if (flags.naked) {
+					if (runaway) {  // A 5253
+						if (bodyArmorInInventory && !bodyArmorOn) {
+							AnimDressUp(a_actor);
+						}
+					} else if (flags.naked) {
 						AnimStrip(a_actor);
-					} else if (flags.armor && bodyArmorInInventory && !(Registry::Rank(a_actor, "DOMHasBodyArmor") > 1)) {
+					} else if (flags.armor && bodyArmorInInventory && !bodyArmorOn) {
+						AnimDressUp(a_actor);
+					}
+				} else if (runaway) {  // A 5262
+					if (clothesInInventory || bodyArmorInInventory) {
 						AnimDressUp(a_actor);
 					}
 				} else if (!flags.naked && (clothesInInventory || (flags.armor && bodyArmorInInventory))) {
 					AnimDressUp(a_actor);
 				}
 			}
-			const int bits = EquipInventory(a_actor, flags, a_pass == Pass::Refresh, a_bypass);
+			const int bits = EquipInventory(a_actor, runaway ? Flags{} : flags, a_pass == Pass::Refresh, a_bypass);
 			CheckInventoryBag(a_actor);
 			ApplyEquipmentEffects(a_actor);
 			const bool naked = IsNaked(a_actor);
@@ -1342,7 +1370,8 @@ namespace CoD::Clothes
 		}
 
 		// EquipInventoryNowForced (A 5286) -> OnEquipInventory(reason 2, msg) (A 5443): every piece is put on whatever the
-		// orders say (EquipInventory() defaults), then a slave that should be naked and dressed is noted "covering self"
+		// orders say (EquipInventory() defaults), then a slave that should be naked and dressed - or a runaway that put
+		// on clothes or armor - is noted "covering self"
 		void EquipInventoryForced(RE::Actor* a_actor, const std::string& a_msg, bool a_anim, const char* a_why)
 		{
 			if (!a_actor || a_actor->IsPlayerRef()) {
@@ -1350,8 +1379,17 @@ namespace CoD::Clothes
 			}
 			BusyGuard  busy(a_actor);
 			const bool wasNaked = IsNaked(a_actor);
-			if (a_anim && wasNaked && (InventoryBits(a_actor) & (1 | 32)) != 0) {
-				AnimDressUp(a_actor);
+			const bool hadArmor = Registry::Rank(a_actor, "DOMHasArmor") > 1;  // A 5462 had_armor
+			if (a_anim) {  // A 5300-5307
+				const int bits = InventoryBits(a_actor);
+				if (!wasNaked) {
+					// port gap, fixed 19.12: the dressed slave's body armor animation (A 5301-5303) was left out
+					if ((bits & 32) != 0 && !(Registry::Rank(a_actor, "DOMHasBodyArmor") > 1)) {
+						AnimDressUp(a_actor);
+					}
+				} else if ((bits & (1 | 32)) != 0) {
+					AnimDressUp(a_actor);
+				}
 			}
 			const int bits = EquipInventory(a_actor, Flags{}, false, true);
 			CheckInventoryBag(a_actor);
@@ -1359,8 +1397,17 @@ namespace CoD::Clothes
 			const bool naked = IsNaked(a_actor);
 			logger::info("clothes: {} {:08X} forced equip pass ({}) -> naked {}, items 0x{:02X}", Name(a_actor), a_actor->GetFormID(), a_why, naked, bits);
 			DropStaleTngCover(a_actor, a_why);
-			if (IsHumanoid(a_actor) && !a_msg.empty() && ShouldBeNaked(a_actor) && !naked && wasNaked) {  // A 5505
-				Mind::SetNextPunishmentReasonForceMessage(a_actor, 2, a_msg);  // "covering self"
+			if (!IsHumanoid(a_actor) || a_msg.empty()) {
+				return;
+			}
+			if (ShouldBeNaked(a_actor)) {  // A 5505
+				if (!naked && wasNaked) {
+					Mind::SetNextPunishmentReasonForceMessage(a_actor, 2, a_msg);  // "covering self"
+				}
+			} else if (IsRunningAway(a_actor)) {  // A 5509-5514 (port gap, fixed 19.12): clothes or armor put on
+				if ((!naked && wasNaked) || (!hadArmor && Registry::Rank(a_actor, "DOMHasArmor") > 1)) {
+					Mind::SetNextPunishmentReasonForceMessage(a_actor, 2, a_msg);
+				}
 			}
 		}
 
@@ -1433,25 +1480,25 @@ namespace CoD::Clothes
 			return true;
 		}
 
-		// DropItem (A 15072): deleted, given to the abuser (default), or dropped at the slave's feet
-		void DropItem(RE::Actor* a_actor, RE::Actor* a_abuser, RE::TESBoundObject* a_object)
+		// DropItem (A 15072): deleted, given to the abuser (default), or dropped at the slave's feet. Every way goes
+		// through Gear::TakeAway (R6): RemoveItem alone for a worn item, a held-but-not-worn one unequipped now and taken
+		// on a later frame. a_tight: how a kept piece is unequipped (A 15177 / 15179: tight for a device / special piece)
+		void DropItem(RE::Actor* a_actor, RE::Actor* a_abuser, RE::TESBoundObject* a_object, bool a_tight = false)
 		{
 			const auto n = Count(a_actor, a_object);
 			if (n <= 0) {
 				return;
 			}
 			if (KeepInInventory(a_actor, a_object)) {
-				UnequipLoose(a_actor, a_object);  // contract 6: the shared base's outfit piece stays, unequipped
+				UnequipItem(a_actor, a_object, a_tight);  // contract 6: the shared base's outfit piece stays, unequipped
 				return;
 			}
 			if (Opt("StripDeleteToggle")) {
-				a_actor->RemoveItem(a_object, n, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+				TakeAway(a_actor, a_object, n, Away::kDelete, nullptr, false, a_tight);
 			} else if (Opt("StripLootToggle")) {
-				a_actor->RemoveItem(a_object, n, RE::ITEM_REMOVE_REASON::kStoreInContainer, nullptr, a_abuser);  // no abuser = removed, as Papyrus
+				TakeAway(a_actor, a_object, n, Away::kStore, a_abuser, false, a_tight);  // no abuser = removed, as Papyrus
 			} else {
-				const auto pos = a_actor->GetPosition();
-				const auto rot = a_actor->GetAngle();
-				a_actor->RemoveItem(a_object, n, RE::ITEM_REMOVE_REASON::kDropping, nullptr, nullptr, &pos, &rot);
+				TakeAway(a_actor, a_object, n, Away::kDrop, nullptr, false, a_tight);  // DropObject
 			}
 		}
 
@@ -1470,16 +1517,14 @@ namespace CoD::Clothes
 			if (!IsToBeStripped(a_armor) && ForceEquip(a_actor, a_armor)) {
 				return;
 			}
-			if (!Equipped(a_actor, a_armor)) {
-				if (!Opt("StripUnequippedToggle")) {
-					return;
-				}
-			} else if (IsItemDevice(a_armor) || IsItemSpecial(a_armor)) {
-				UnequipTight(a_actor, a_armor);
-			} else {
-				UnequipLoose(a_actor, a_armor);
+			const bool worn = Equipped(a_actor, a_armor);
+			if (!worn && !Opt("StripUnequippedToggle")) {
+				return;
 			}
-			DropItem(a_actor, a_abuser, a_armor);
+			// A 15177 / 15179 unequipped it (tight for a device / special piece) before DropItem. Deviation (R6): no unequip
+			// in the same frame as the RemoveItem - RemoveItem takes a worn piece off itself; only a piece that stays in the
+			// inventory (contract 6) is unequipped, tight or loose as DoM chose
+			DropItem(a_actor, a_abuser, a_armor, worn && (IsItemDevice(a_armor) || IsItemSpecial(a_armor)));
 		}
 
 		void StripAndDropItemWeaponOrAmmo(RE::Actor* a_actor, RE::Actor* a_abuser, RE::TESBoundObject* a_item)  // A 15126 / 15140
@@ -1487,13 +1532,13 @@ namespace CoD::Clothes
 			if (!Opt("StripWeaponsToggle")) {
 				return;
 			}
-			if (!Equipped(a_actor, a_item)) {
-				if (!Opt("StripUnequippedToggle")) {
-					return;
-				}
-			} else {
-				UnequipLoose(a_actor, a_item);
+			if (!Equipped(a_actor, a_item) && !Opt("StripUnequippedToggle")) {
+				return;
 			}
+			// Deviation: no UnequipItem first (A 15135 / 15149). Taking a weapon off makes the engine queue its best weapon
+			// straight back on, with the inventory entry it holds; RemoveItem in the same frame freed that entry and the
+			// queued equip crashed the game on it (Hunting Shortbow, ActorEquipManager::EquipObject, 18.12). DropItem
+			// unequips what stays in the inventory; RemoveItem takes an equipped item off itself (Gear::TakeAway, R6).
 			DropItem(a_actor, a_abuser, a_item);
 		}
 
@@ -1651,6 +1696,10 @@ namespace CoD::Clothes
 				UnequipHandheld(a_actor);
 			}
 			SetAllowGearFaction(a_actor);
+			// M 1169 CheckAndSetOutfit at the capture (port gap, fixed 18.12: it ran only on a strip, so a slave told to stay
+			// naked kept her base outfit, which the engine puts back on). EquipOutfit (M 1172) equips the new outfit:
+			// DOMNothingOutfit with the default settings, so nothing to do here.
+			CheckAndSetOutfit(a_actor);
 			ApplyEquipmentEffects(a_actor);
 			logger::info("clothes: {} {:08X} - clothing orders set up (naked {}, armor {}, weapons {})", Name(a_actor), a_actor->GetFormID(), ShouldBeNaked(a_actor),
 				ShouldWearArmor(a_actor), ShouldHoldWeapons(a_actor));
@@ -1927,13 +1976,13 @@ namespace CoD::Clothes
 			const bool naked = !HasEquippedClothes(a_actor);
 			if (!naked) {
 				if (wasNaked) {
-					a_actor->StopAlarmOnActor();
+					Forms::StopCombatAlarm(a_actor);
 					AnimDressUp(a_actor);
 				}
 				Registry::Remove(a_actor, "DOMIsNaked");
 			} else {
 				if (!wasNaked) {
-					a_actor->StopAlarmOnActor();
+					Forms::StopCombatAlarm(a_actor);
 					const auto* base = a_actor->GetActorBase();
 					Anim(a_actor, base && base->GetSex() == RE::SEX::kFemale ? "DOMArrok_Undress_G1" : "DOMArrok_Undress_G0");
 				}
@@ -1972,6 +2021,17 @@ namespace CoD::Clothes
 		void OnEquipped(RE::Actor* a_actor, RE::TESForm* a_form)  // A 5028
 		{
 			if (MenuOpen() || !IsWearable(a_form) || IsItemIgnore(a_form) || IsItemDevice(a_form) || IsItemSpecial(a_form) || IsLight(a_form)) {
+				return;
+			}
+			// A 5040 is_on_duty, A 5049 a pick or the broom while is_working, A 5053 the punishment weapon while
+			// is_training (port gap, fixed 19.12: the whip of a slave told to punish her trainees was taken off again)
+			if (ActorAlias::IsOnDuty(a_actor)) {
+				return;
+			}
+			if (ActorAlias::IsWorkingWithTools(a_actor) && (IsWeaponMineTool(a_form) || a_form == Forms::Prop("DOM_Equip", "Broom01"))) {
+				return;
+			}
+			if (ActorAlias::IsTraining(a_actor) && Devices::IsWeaponPunishment(a_form)) {
 				return;
 			}
 			if (!Restricted(a_actor) || !Equipped(a_actor, a_form)) {
@@ -2050,6 +2110,16 @@ namespace CoD::Clothes
 		if (Captive(a_actor) && !Busy(a_actor)) {
 			EnsureInit(a_actor);
 			EquipInventoryNow(a_actor, a_anim, Pass::Order, false, a_why);
+		}
+	}
+
+	// A 2284 SendOrderEquipInventoryForced -> OnOrderEquipInventoryForced (A 3196: reason 2 with a message, else 1) ->
+	// EquipInventoryNowForced (A 5286)
+	void EquipForced(RE::Actor* a_actor, const std::string& a_msg, bool a_anim)
+	{
+		if (Captive(a_actor) && !Busy(a_actor)) {
+			EnsureInit(a_actor);
+			EquipInventoryForced(a_actor, a_msg, a_anim, a_msg.empty() ? "forced" : a_msg.c_str());
 		}
 	}
 
@@ -2159,9 +2229,9 @@ namespace CoD::Clothes
 			logger::info("clothes: bundle of {} {:08X} emptied into {} and deleted", Name(a_actor), a_actor->GetFormID(), to == a_actor ? "the slave" : "the player");
 			person->bag = 0;
 		}
-		if (!dead) {
-			RestoreOutfit(a_actor);
-		}
+		// A 1256: RestoreOutfit unconditionally, a dead captive too (port gap, fixed 19.12: a corpse kept DOMNothingOutfit
+		// on its own base). RestoreOutfit still never writes a shared base (kSharedBase, contract 6).
+		RestoreOutfit(a_actor);
 		person->oldOutfit = 0;
 		g_loaded.erase(a_actor->GetFormID());
 	}
@@ -2609,8 +2679,9 @@ namespace CoD::Clothes
 				}
 				for (const auto& item : Items(actor)) {
 					if (IsShield(item.object) && !KeepInInventory(actor, item.object)) {
-						UnequipTight(actor, item.object);
-						MoveItem(actor, item.object, item.count, bag);
+						// E 518-520 UnEquipItemTight + RemoveItem. Deviation (R6): the whole stack leaves - RemoveItem
+						// alone (Gear::TakeAway), never an unequip in the same frame
+						MoveItem(actor, item.object, item.count, bag, true);
 					}
 				}
 			});
@@ -2769,11 +2840,12 @@ namespace CoD::Clothes
 				auto*      whip = EquipProp("DOMWhip");
 				auto*      object = whip ? whip->As<RE::TESBoundObject>() : nullptr;
 				const auto n = actor && object ? Count(actor, object) : 0;
-				if (n > 0) {
-					UnequipLoose(actor, whip);
-				}
-				if (n > 1) {
-					actor->RemoveItem(object, 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+				if (n == 1) {
+					UnequipLoose(actor, whip);  // E 2076
+				} else if (n > 1) {
+					// E 2076 + 2079: unequip, then one whip removed. Deviation (R6): not in the same frame - the worn (or
+					// held) whip is unequipped now and the second one goes on a later frame (Gear::TakeAway)
+					TakeAway(actor, object, 1, Away::kDelete, nullptr, true, false);
 				}
 			});
 			E("IsWeaponWhip", [F](C& c) { c.Return(IsWeaponWhip(F(c, 0))); });
@@ -2934,8 +3006,16 @@ namespace CoD::Clothes
 			}
 		});
 		Shim::On("DOM_Actor", "get:is_naked", [=](Shim::Call& c) { c.Return(IsNaked(c.SelfActor())); });
-		Shim::On("DOM_Actor", "OnObjectEquipped", [](Shim::Call& c) { Later(c.SelfActor(), c.Arg<RE::TESForm*>(0), OnEquipped); });
-		Shim::On("DOM_Actor", "OnObjectUnEquipped", [](Shim::Call&) {});  // A 5072: DoM does nothing either
+		// both also refresh the arms flag (CoD, 18.12): OnEquipped skips devices, and DD equips its own from its scripts
+		Shim::On("DOM_Actor", "OnObjectEquipped", [](Shim::Call& c) {
+			Later(c.SelfActor(), c.Arg<RE::TESForm*>(0), [](RE::Actor* a, RE::TESForm* f) {
+				Devices::RefreshArms(a);
+				OnEquipped(a, f);
+			});
+		});
+		Shim::On("DOM_Actor", "OnObjectUnEquipped", [](Shim::Call& c) {  // A 5072: DoM does nothing
+			Later(c.SelfActor(), c.Arg<RE::TESForm*>(0), [](RE::Actor* a, RE::TESForm*) { Devices::RefreshArms(a); });
+		});
 		Shim::On("DOM_Actor", "OnItemAdded", [](Shim::Call& c) { Later(c.SelfActor(), c.Arg<RE::TESForm*>(0), OnAdded); });
 		Shim::On("DOM_Actor", "OnItemRemoved", [](Shim::Call& c) { Later(c.SelfActor(), c.Arg<RE::TESForm*>(0), OnRemoved); });
 
@@ -2975,12 +3055,24 @@ namespace CoD::Clothes
 				PickupInventoryBag(a);
 			}
 		});
-		// K 6469: a slave opens its bundle; anyone else falls back to DOMDoOpenInventory (a slaver is not ported)
-		Shim::On("DOM_Keys", "DOMDoOpenInventoryBag", [](Shim::Call& c) { OpenBundle(c.Arg<RE::Actor*>(0)); });
+		// K 6469 (DOMThugOpenBundle too): a slave opens its bundle; anyone else falls back to K 6443 DOMDoOpenInventory,
+		// which opens a recruited slaver's inventory (isADOMActor).
+		// Deviation: DoM gave a slaver a bundle of its own (A 4906 on the slaver slot); the port's bundles are the
+		// captives' (Registry person bag, emptied on release) - a slaver's inventory opens instead.
+		Shim::On("DOM_Keys", "DOMDoOpenInventoryBag", [](Shim::Call& c) {
+			auto* a = c.Arg<RE::Actor*>(0);
+			if (Captive(a)) {
+				OpenBundle(a);
+			} else if (a && Registry::IsSlaver(a) && !Forms::IsDeadState(a)) {
+				Captivity::OpenInventory(a);
+			}
+		});
 		// K 537: the bundle key opens the bundle, with the modifier the inventory (the inventory key is Captivity's)
 		Input::Bind("invbagkey", [](bool a_modifier) {
 			if (auto* target = Captive(Crosshair())) {
 				a_modifier ? Captivity::OpenInventory(target) : OpenInventoryBag(target);
+			} else if (auto* slaver = Crosshair(); slaver && Registry::IsSlaver(slaver) && !Forms::IsDeadState(slaver)) {
+				Captivity::OpenInventory(slaver);  // K 6469 -> 6443: a slaver has no bundle here (see DOMDoOpenInventoryBag)
 			}
 		});
 

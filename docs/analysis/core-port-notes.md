@@ -120,8 +120,20 @@ Shared files touched: Interactions.cpp / .h, Mind.cpp, Personality.cpp / .h (cc1
   slot; the player's alias for the player).
 - Home Sweet Home (C 2910-2948, fragments DOMSlaveTransferToHSH / ToHSHome / BackToDOM / BackToPAH):
   `DOMToHSH` -> PHHSHFlexiStorage.RegisterInCell, `DOMToHSHome` -> PHHSHStorageFunctions.RegisterInHomeCell,
-  `HSHToDOM / HSHToPAH` -> TaskMaster.DismissTaskmaster + DeregisterFromWhiteRunToDOM / ToPAH; without HSH the HUD
+  `HSHToDOM / HSHToPAH` -> TaskMaster.DismissTaskmaster, then (its callback) DeregisterFromWhiteRunToDOM / ToPAH; without HSH the HUD
   says "PAH Home Sweet Home not detected" as DoM. `ReleaseFromCart` -> pahscCoreScript.RemoveActorFromTransport.
+- HSH bridge (19.12, Home Sweet Home NG = HSH 1.33b as native shims): every HSH call goes through `CallScript`
+  (CoreLib.cpp), which checks the HSH script has the function, dispatches it and runs the rest of DoM's code in the
+  VM callback on the main thread (HSH NG natives may be latent). Public: `CoreLib::HasHsh / IsHshHouseSlave /
+  HshKnockedOutFaction / HshCampAt (PortableFunctions.HoldingCellrefForCell) / HshStandGuard / HshRegisterInCell
+  (FlexiStorage.RegisterInSpecifiedCell)`. Users: travel arrival mode 2 / `EnterGuardCamp` (A 6222) and mode 4 /
+  `EnterDropTraineesAndComeBack` (A 6198) in ActorBehaviours.cpp, the travel wheel's "Escort" (K 7398), the
+  PHHSHKnockedOutFaction removal of AfterAssign (A 666, Captivity + RestSlavers), the house-slave tests SM 286 / 335,
+  C 3286. Missing in HSH NG (each a Deviation in the code): `PHHSHStorageFunctions.UnloadAllTraineesToCell` (trainees
+  go one by one through RegisterInSpecifiedCell), `DeregisterFromWhiteRunToPAH` (nothing done),
+  `phhshPortableCellScript.GetNameCellRef / IsInDoorCell` (no "home was" line), `PAHOCatchMoreCriminals.RestoreSlavery`,
+  `phhshSLAL.phhshUseSLAL` (the MCM toggle "HSH uses SL aroused" has nothing to switch), `GetSlaveManagerShortName`
+  (log only). `GetSoftRequirements` at load (C 1490) is not repeated: HSH NG runs it itself.
 - Releases (C 3032-3201, other mods + DOMQuestEndSlave): `ReleaseActor / ReleaseSlave` -> `Captivity::Release` for our
   captive (manager rank <= 0); PAH player slave -> DOM_PAH.ReleaseSlave; `ReleaseNotPlayerSlave(Alias)` -> HSH's
   PAHOCore.PAHOCampOps for mine-camp ranks 103-105; `ReleaseSlaver / ReleaseSlaverAlias` -> **DOM_SlaverManager.

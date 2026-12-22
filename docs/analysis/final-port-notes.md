@@ -149,4 +149,5 @@ None added. (No native of this block serves player-as-slave only.)
 6. IsWillingToHaveSexWith now answers strangers by their traits (some refuse) where the partial copy accepted.
 7. The scenes of DOMGrab* / DOMBathWater / DOMBathTub depend on Animations.json; missing scene indices are skipped,
    an unknown key plays nothing (the checks still run).
-8. Papyrus calls by name not run: DOM_Dialogue.ChooseTouch*/ChooseArousedAnswer for NPCs, phhshPortableCellScript.GetNameCellRef / IsInDoorCell.
+8. Papyrus calls by name not run: DOM_Dialogue.ChooseTouch*/ChooseArousedAnswer for NPCs. phhshPortableCellScript.GetNameCellRef /
+   IsInDoorCell are called only when the HSH script has them (Home Sweet Home NG does not; see core-port-notes "HSH bridge").

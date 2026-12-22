@@ -907,6 +907,23 @@ namespace CoD::Mind
 			reason_name, whipping_pain_damage, MoodName(mood_), submission(), fear_training(), respect_training());
 	}
 
+	// Deviation: DoM has no failure path for a sex punishment - when SexLab P+ starts no scene (StartSexlabPP 1680-1712),
+	// what StartPunishingByIndex set stays: she is "being punished" for the reason (IsPunishingFor 19332), the victim of
+	// DOM_Core (SetAsVictim 21028) until the next sex end. Here the start is taken back with EndPunishing's own resets -
+	// the reason (21150-21151), whipping_by_trainer (21208), UnsetAsVictim (21209) - but not its training (21155-21203
+	// TrainAfterPunished, CorrectBehaviour, RemoveNextPunishmentReason, TrainSkillEnforcer): nothing was done to her, so
+	// she learns nothing and the reason stays owed for the next punishment.
+	void Mind::CancelPunishing(RE::Actor* akAbuser)
+	{
+		const std::string reason = current_punishment_reason_name;
+		current_punishment_reason = 0;
+		current_punishment_reason_name = "no reason";
+		whipping_by_trainer = false;
+		aa_UnsetAsVictim();
+		logger::info("mind: {} {:08X} punishment '{}' for '{}' by {} cancelled - no scene started", name, ref, current_punishment_type, reason,
+			akAbuser ? akAbuser->GetDisplayFullName() : "nobody");
+	}
+
 	// ============================================================================================ train after (21212)
 	void Mind::PrintTrainingBefore(std::string, float, std::string)  // 21223
 	{

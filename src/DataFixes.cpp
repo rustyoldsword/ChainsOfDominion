@@ -129,6 +129,44 @@ namespace CoD::DataFixes
 			++missing;
 		}
 
+		// One owner per state (18.12): an actor Acheron has defeated is Acheron's - its AcheronInteraction perk opens the
+		// Hunter's Pride panel on activation. DoM's own activation choices (Abduct [DOM], Untie, Bag, ...) came up on top
+		// of it in the engine's "What would you like to do?" box: two menus on one actor (owner's screenshot 18:11:52).
+		// Every Activate entry of DoM's perks gets "the target has no AcheronDefeated keyword" at the head of its target
+		// tab; the actor is DoM's again once Acheron rescues it (CoD's Enslave / Tie Up do that first).
+		auto* data = RE::TESDataHandler::GetSingleton();
+		if (auto* defeated = data ? data->LookupForm<RE::BGSKeyword>(0x000801, "Acheron.esm") : nullptr) {
+			int entries = 0;
+			for (auto* perk : data->GetFormArray<RE::BGSPerk>()) {
+				const auto* file = perk ? perk->GetFile(0) : nullptr;
+				if (!file || file->GetFilename() != kMaster) {
+					continue;
+				}
+				for (auto* entry : perk->perkEntries) {
+					if (!entry || entry->GetType() != RE::PERK_ENTRY_TYPE::kEntryPoint) {
+						continue;
+					}
+					auto* point = static_cast<RE::BGSEntryPointPerkEntry*>(entry);
+					if (point->entryData.entryPoint != RE::BGSEntryPoint::ENTRY_POINT::kActivate || point->conditions.size() < 2) {
+						continue;
+					}
+					auto* item = new RE::TESConditionItem();
+					item->data.object = RE::CONDITIONITEMOBJECT::kSelf;  // the target tab: Subject = the activated actor
+					item->data.functionData.function = RE::FUNCTION_DATA::FunctionID::kHasKeyword;
+					item->data.functionData.params[0] = defeated;
+					item->data.functionData.params[1] = nullptr;
+					item->data.comparisonValue.f = 0.0f;
+					item->data.flags.isOR = false;
+					item->data.flags.opCode = RE::CONDITION_ITEM_DATA::OpCode::kEqualTo;
+					auto& tab = point->conditions[1];
+					item->next = tab.head;
+					tab.head = item;
+					++entries;
+				}
+			}
+			logger::info("data fixes: {} DoM activation choice(s) hidden on actors Acheron has defeated (its Hunter's Pride panel only)", entries);
+		}
+
 		logger::info("data fixes: {} record(s) fixed in memory, {} not found", fixed, missing);
 	}
 }

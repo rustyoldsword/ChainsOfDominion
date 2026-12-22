@@ -1,11 +1,15 @@
 #include "Animator.h"
 
+#include "ActorAlias.h"
 #include "Align.h"
 #include "Animations.h"
 #include "Captivity.h"
+#include "Devices.h"
 #include "Forms.h"
+#include "Knockout.h"
 #include "Registry.h"
 #include "Settings.h"
+#include "Util.h"
 #include "Vm.h"
 
 #include <nlohmann/json.hpp>
@@ -120,10 +124,15 @@ namespace CoD::Animator
 			float                                 heading{ 0.0f };  // radians
 			float                                 scale{ 1.0f };    // < 1: the scenes are shortened to fit a_maxSeconds
 			bool                                  slaveGhost{ false }, partnerGhost{ false };  // capsule collisions turned off by us
+			bool                                  slaveMarked{ false }, partnerMarked{ false };  // DOMAnimatingFaction rank 1 set by us
+			std::vector<Cue>                      cues;  // run when their position of the play order starts, the rest at the end
 			bool                                  playerAIDriven{ false };                     // Game.SetPlayerAIDriven()
 			float                                 drift{ 0.0f };  // the farthest either actor was found from the spot
 			bool                                  rescaled{ false };  // ScaleActorToOther: the slave's own scale is kept here
 			float                                 slaveScale{ 1.0f };
+			// the player's weapon was out: the first scene waits until it is put away (Util::AfterSheathe, 18.12)
+			bool                                  sheathing{ false };
+			std::chrono::steady_clock::time_point sheatheUntil{};
 			std::chrono::steady_clock::time_point start{ std::chrono::steady_clock::now() };
 			std::chrono::steady_clock::time_point next{};
 		};
@@ -268,7 +277,9 @@ namespace CoD::Animator
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
 
-		void Pin(RE::Actor* a_actor, bool a_on)
+		// a_restore false (unpin only): the actor leaves the pinned list, its controller and foot IK are left as they are -
+		// a SexLab / OStim scene that took it holds them now
+		void Pin(RE::Actor* a_actor, bool a_on, bool a_restore = true)
 		{
 			if (!a_actor) {
 				return;
@@ -286,6 +297,9 @@ namespace CoD::Animator
 					g_pinned.erase(it);
 				}
 			}
+			if (!a_on && !a_restore) {
+				return;
+			}
 			if (a_on) {
 				a_actor->DetachCharController();
 			} else {
@@ -299,38 +313,54 @@ namespace CoD::Animator
 			return a_scene >= 0 && static_cast<std::size_t>(a_scene) < a_angles.size() ? a_angles[static_cast<std::size_t>(a_scene)] * RE::NI_PI / 180.0f : 0.0f;
 		}
 
+		// the cues of a_run up to position a_upto of the play order, in order; each runs once. Queued as a main-thread
+		// task, never called here: a cue may start something that touches g_running while Tick walks it
+		void RunCues(Running& a_run, int a_upto)
+		{
+			while (!a_run.cues.empty() && a_run.cues.front().at <= a_upto) {
+				auto cue = std::move(a_run.cues.front());
+				a_run.cues.erase(a_run.cues.begin());
+				if (cue.run) {
+					SKSE::GetTaskInterface()->AddTask(std::move(cue.run));
+				}
+			}
+		}
+
 		void End(Running& a_run)  // EndJSONAnimation 7547: both actors back to the default state
 		{
 			auto slave = a_run.slave.get();
 			auto partner = a_run.partner.get();
-			if (slave && a_run.doSlave) {
+			// A SexLab / OStim scene took an actor meanwhile (Tick ends the CoD scene at once): that scene owns the actor's
+			// animation, movement, physics, collision, scale and - for the player - the controls now. Nothing of that is
+			// given back to it here (19.12: our End stood it up, re-attached its capsule and handed the player back inside
+			// the other scene); only our own bookkeeping is dropped (pinned list, Align pair, our faction mark).
+			const bool slaveTaken = slave && Animations::InScene(slave.get());
+			const bool partnerTaken = partner && Animations::InScene(partner.get());
+			if (slave && a_run.doSlave && !slaveTaken) {
 				// a held slave goes back to the pose she is held in (Captivity's pose), anyone else to the default state
 				const auto* person = Registry::Find(slave.get());
 				const bool  held = person && !person->pose.empty() && Registry::In(slave.get(), "DOMActionTied");
-				// a SexLab / OStim scene took her meanwhile: no reset event that would stand her up in it
-				if (!Animations::InScene(slave.get())) {
-					Event(slave.get(), held ? std::string_view(person->pose) : std::string_view("IdleForceDefaultState"));
-				}
+				Event(slave.get(), held ? std::string_view(person->pose) : std::string_view("IdleForceDefaultState"));
 				if (!a_run.slaveWasBlocked) {
 					Lock(slave.get(), false);
 				}
 			}
-			if (partner && a_run.doPartner) {
-				if (!Animations::InScene(partner.get())) {
-					Event(partner.get(), "IdleForceDefaultState");
-				}
+			if (partner && a_run.doPartner && !partnerTaken) {
+				Event(partner.get(), "IdleForceDefaultState");
 				if (!a_run.partnerWasBlocked) {
 					Lock(partner.get(), false);
 				}
 			}
 			if (slave && partner && a_run.doSlave && a_run.doPartner) {
-				Align::Stop(slave.get(), partner.get());  // the skeletons as they were (heel lift kept)
+				Align::Stop(slave.get(), partner.get());  // our alignment offsets off the skeletons (heel lift kept)
 			}
 			// EndDualAnimBothActors / ReleaseActor: collision back on, the player back under the player's control
-			Pin(slave.get(), false);  // nothing when it was not pinned
-			Pin(partner.get(), false);
-			for (auto* a : { a_run.doSlave ? slave.get() : nullptr, a_run.doPartner ? partner.get() : nullptr }) {  // ReleaseActor 923
-				if (a && Registry::Rank(a, "DOMAnimatingFaction") == 1) {
+			Pin(slave.get(), false, !slaveTaken);  // nothing when it was not pinned
+			Pin(partner.get(), false, !partnerTaken);
+			// ReleaseActor 923: the "in a DoM animation" mark goes - only the one this scene set, and only while it is still
+			// rank 1 (a sex scene's rank 2 is not ours)
+			for (auto [a, marked] : { std::pair{ slave.get(), a_run.slaveMarked }, std::pair{ partner.get(), a_run.partnerMarked } }) {
+				if (a && marked && Registry::Rank(a, "DOMAnimatingFaction") == 1) {
 					Registry::Remove(a, "DOMAnimatingFaction");
 				}
 			}
@@ -338,19 +368,25 @@ namespace CoD::Animator
 				std::unique_lock lock(g_pinLock);
 				std::erase_if(g_pinned, [&](RE::FormID id) { return id == a_run.pinnedSlave || id == a_run.pinnedPartner; });
 			}
-			if (slave && a_run.slaveGhost) {
+			if (slave && a_run.slaveGhost && !slaveTaken) {
 				Ghost(slave.get(), false);
 			}
-			if (partner && a_run.partnerGhost) {
+			if (partner && a_run.partnerGhost && !partnerTaken) {
 				Ghost(partner.get(), false);
 			}
 			if (a_run.playerAIDriven) {
-				RE::PlayerCharacter::GetSingleton()->SetAIDriven(false);
+				auto* player = RE::PlayerCharacter::GetSingleton();
+				if (!Animations::InScene(player)) {
+					player->SetAIDriven(false);
+				} else {
+					logger::info("animator: scene {} - the player is in a SexLab/OStim scene now, its controls are left to it", a_run.key);
+				}
 			}
 			// ScaleActorBack 561. DoM bug, fixed: it set the scale to 1.0, so every slave lost her own size after a scene
-			if (slave && a_run.rescaled) {
+			if (slave && a_run.rescaled && !slaveTaken) {
 				slave->SetScale(a_run.slaveScale);
 			}
+			RunCues(a_run, std::numeric_limits<int>::max());  // what DoM's script said after the last scene
 			if (a_run.doSlave && a_run.doPartner) {
 				logger::info("animator: scene {} ended - both held on the slave's spot, at most {:.1f} unit(s) off", a_run.key, a_run.drift);
 			} else {
@@ -374,6 +410,7 @@ namespace CoD::Animator
 			if (!slave || !slave->Is3DLoaded() || slave->IsDead() || (a_run.doPartner && (!partner || !partner->Is3DLoaded()))) {
 				return false;
 			}
+			RunCues(a_run, a_run.scene);  // what DoM's script did after the scene before this one
 			const int   i = a_run.order.empty() ? a_run.scene : a_run.order[static_cast<std::size_t>(a_run.scene)];
 			const int   before = a_run.prev;
 			a_run.prev = i;
@@ -465,9 +502,34 @@ namespace CoD::Animator
 		return std::ranges::any_of(List(a_key, 1), [&](const std::string& a) { return LowerOf(a) == pose; });
 	}
 
+	bool IsGSPose(std::string_view a_pose)
+	{
+		return a_pose.size() >= 2 && (a_pose[0] == 'G' || a_pose[0] == 'g') && (a_pose[1] == 'S' || a_pose[1] == 's') &&
+		       std::all_of(a_pose.begin() + 2, a_pose.end(), [](char c) { return c >= '0' && c <= '9'; });
+	}
+
+	std::vector<std::string> Playable(const std::vector<std::string>& a_list)
+	{
+		if (Devices::HasGSPoses()) {
+			return a_list;
+		}
+		std::vector<std::string> out;
+		std::ranges::copy_if(a_list, std::back_inserter(out), [](const std::string& a) { return !IsGSPose(a); });
+		return out;
+	}
+
 	std::string PoseFromList(std::string_view a_key, int a_personalityIndex, std::string_view a_default)
 	{
-		const auto& list = List(a_key, 1);
+		// GSPoses first (owner, 18.12: "high quality, always the priority"): with the pack loaded a list that has GS
+		// entries chooses among them only; without it they are left out - DoM played them anyway and nothing moved
+		// (19 lists, FemaleSubmissive 21 of 22 GS). The personality index then spreads over the narrowed list.
+		const auto& all = List(a_key, 1);
+		const bool  gs = Devices::HasGSPoses();
+		std::vector<std::string> list;
+		std::ranges::copy_if(all, std::back_inserter(list), [gs](const std::string& a) { return IsGSPose(a) == gs; });
+		if (gs && list.empty()) {
+			list = all;  // no GS entry in this list: as DoM has it (without the pack, a GS-only list gives the default)
+		}
 		if (list.empty()) {
 			return std::string(a_default);
 		}
@@ -545,8 +607,10 @@ namespace CoD::Animator
 	}
 
 	// Play / PlayScenes: a_order empty = the first a_scenes scenes (-1 = all), else these scene indices in turn
+	// a_cues: taken into the running scene once it starts; what is left in it when the scene does not start is the
+	// caller's (PlayScenes runs it at once)
 	static bool StartScene(RE::Actor* a_slave, RE::Actor* a_partner, std::string_view a_key, bool a_bounded, int a_scenes, std::vector<int> a_order,
-		float a_maxSeconds)
+		float a_maxSeconds, std::vector<Cue>& a_cues)
 	{
 		const auto* e = EntryOf(a_key);
 		if (!a_slave || !e || e->actors < 1 || (e->anims1.empty() && e->anims2.empty())) {
@@ -558,21 +622,30 @@ namespace CoD::Animator
 		if (!Settings::Bool("DualAnimToggle") || !a_slave->Is3DLoaded() || Busy(a_slave) || Busy(a_partner)) {
 			return false;
 		}
+		// one owner (18.12): never a CoD scene on an actor Acheron holds in its defeat
+		if (Knockout::IsDefeated(a_slave) || (a_partner && Knockout::IsDefeated(a_partner))) {
+			logger::info("animator: scene {} on {:08X} not played - an actor is in Acheron's defeat", a_key, a_slave->GetFormID());
+			return false;
+		}
 		Running run;
 		run.slave = a_slave->GetHandle();
 		run.entry = e;
 		run.key = std::string(a_key);
-		// CheckJSONActors 7276: a held slave animates only for a bound variant; an actor in a SexLab / OStim scene never
+		// CheckJSONActors A 7276-7290: a restrained slave (is_restrained: tied, DOMActionTied) animates only for a bound
+		// variant; an actor in a SexLab / OStim scene never. Cuffs, an armbinder or a yoke do not hold her: the callers
+		// pick the bound variant for bound arms when the key has one (is_bounded, A 17047 / 17107), else the normal scene
+		// plays, as in DoM (R4, 19.12: the 18.12 "bound arms = held" rule dropped every paired scene on a cuffed slave)
 		const bool held = Registry::In(a_slave, "DOMActionTied");
 		// DoM bug, fixed: a bound variant animated a slave held in furniture too, which pulled her off the cross or out of
 		// the pillory; a slave fixed in place never takes part in a paired scene
 		const bool fixed = FixedInPlace(a_slave);
-		// (the SexLab / OStim half of that rule was missing: only DoM's own DOMAnimatingFaction was read)
-		run.doSlave = !e->anims1.empty() && (!held || a_bounded) && !fixed && !Registry::In(a_slave, "DOMAnimatingFaction") && Animations::Allowed(a_slave, a_key);
+		// StartJSONAnimation A 7323 canAnimateGlobal + CheckJSONActors' SexLab test: the shared scene-busy test (the
+		// SexLab / OStim half was missing at first: only DoM's own DOMAnimatingFaction was read)
+		run.doSlave = !e->anims1.empty() && (!held || a_bounded) && !fixed && !ActorAlias::SceneBusy(a_slave) && Animations::Allowed(a_slave, a_key);
 		if (a_partner && a_partner->Is3DLoaded() && !e->anims2.empty()) {
 			const bool player = a_partner->IsPlayerRef();
-			run.doPartner = (!player || Settings::Bool("doPlayerAnim")) && !Registry::In(a_partner, "DOMActionTied") &&
-			                !Registry::In(a_partner, "DOMAnimatingFaction") && Animations::Allowed(a_partner, a_key);
+			run.doPartner = (!player || Settings::Bool("doPlayerAnim")) && !Registry::In(a_partner, "DOMActionTied") && !ActorAlias::SceneBusy(a_partner) &&
+			                Animations::Allowed(a_partner, a_key);
 			run.partner = a_partner->GetHandle();
 		}
 		if (!run.doSlave && !run.doPartner) {
@@ -583,7 +656,7 @@ namespace CoD::Animator
 		// animation: without the slave nobody plays it (the act itself and what it does to her mind still happen)
 		if (!run.doSlave && run.doPartner && !e->anims1.empty()) {
 			logger::info("animator: scene {} on {:08X} not played - she cannot take part ({}), and half a paired scene is never played", a_key,
-				a_slave->GetFormID(), fixed ? "held in place" : held ? "tied, no bound variant" : "already animating");
+				a_slave->GetFormID(), fixed ? "held in place" : held && !a_bounded ? "tied, no bound variant" : "already animating");
 			return false;
 		}
 		run.anchor = a_slave->GetPosition();
@@ -610,10 +683,19 @@ namespace CoD::Animator
 				run.scale = a_maxSeconds / total;
 			}
 		}
+		// DoM's CalmActor (sheathe + 1 s) before the scene: played over a drawn weapon, the scene left the player "drawn"
+		// but unable to swing (18.12). The weapon goes away now; the first scene starts once it is away (1.5 s at most)
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		if (((run.doSlave && a_slave->IsPlayerRef()) || (run.doPartner && a_partner->IsPlayerRef())) && Util::WeaponOut(player)) {
+			player->DrawWeaponMagicHands(false);
+			run.sheathing = true;
+			run.sheatheUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
+			logger::info("animator: scene {} - the player's weapon is out, put away first", a_key);
+		}
 		// StartDualAnim 800: calm, locked, the default state first
 		if (run.doSlave) {
 			run.slaveWasBlocked = Blocked(a_slave);
-			a_slave->StopAlarmOnActor();
+			Forms::StopCombatAlarm(a_slave);
 			Lock(a_slave, true);
 			Event(a_slave, "IdleForceDefaultState");
 		}
@@ -624,17 +706,22 @@ namespace CoD::Animator
 					camera->ForceThirdPerson();  // CheckThirdPersonCamera
 				}
 			} else {
-				a_partner->StopAlarmOnActor();
+				Forms::StopCombatAlarm(a_partner);
 			}
 			Lock(a_partner, true);
-			Event(a_partner, "IdleForceDefaultState");
+			if (!(run.sheathing && a_partner->IsPlayerRef())) {  // sent once the weapon is away (Tick)
+				Event(a_partner, "IdleForceDefaultState");
+			}
 		}
 		// LockActor 735 / LockActors 766: rank 1 = "in a DoM animation" - 64 INFOs pick their lines on it (the port only
 		// blocked movement, so those lines never came, 16.12). A rank already there (2: a sex scene) is left alone.
-		for (auto* a : { run.doSlave ? a_slave : nullptr, run.doPartner ? a_partner : nullptr }) {
-			if (a && !Registry::In(a, "DOMAnimatingFaction")) {
-				Registry::SetRank(a, "DOMAnimatingFaction", 1);
-			}
+		if (run.doSlave && !Registry::In(a_slave, "DOMAnimatingFaction")) {
+			Registry::SetRank(a_slave, "DOMAnimatingFaction", 1);
+			run.slaveMarked = true;
+		}
+		if (run.doPartner && !Registry::In(a_partner, "DOMAnimatingFaction")) {
+			Registry::SetRank(a_partner, "DOMAnimatingFaction", 1);
+			run.partnerMarked = true;
 		}
 		// StartDualAnim 800 / LockActors 760, lost in the port until 03.12: with both capsules on one spot the physics
 		// pushed the actors apart and the captor choked the victim from a distance (owner, Breezehome test). DoM turns
@@ -665,8 +752,11 @@ namespace CoD::Animator
 			RE::PlayerCharacter::GetSingleton()->SetAIDriven(true);
 			run.playerAIDriven = true;
 		}
-		if (!Step(run)) {
-			End(run);
+		run.cues = std::move(a_cues);
+		a_cues.clear();
+		std::ranges::stable_sort(run.cues, {}, &Cue::at);
+		if (!run.sheathing && !Step(run)) {
+			End(run);  // runs the cues
 			return false;
 		}
 		logger::info("animator: scene {} started on {:08X} ({} scene(s){}, slave {}, partner {})", run.key, a_slave->GetFormID(), run.last + 1,
@@ -678,15 +768,22 @@ namespace CoD::Animator
 
 	bool Play(RE::Actor* a_slave, RE::Actor* a_partner, std::string_view a_key, bool a_bounded, int a_scenes)
 	{
-		return StartScene(a_slave, a_partner, a_key, a_bounded, a_scenes, {}, 0.0f);
+		std::vector<Cue> none;
+		return StartScene(a_slave, a_partner, a_key, a_bounded, a_scenes, {}, 0.0f, none);
 	}
 
-	bool PlayScenes(RE::Actor* a_slave, RE::Actor* a_partner, std::string_view a_key, bool a_bounded, std::vector<int> a_order, float a_maxSeconds)
+	bool PlayScenes(RE::Actor* a_slave, RE::Actor* a_partner, std::string_view a_key, bool a_bounded, std::vector<int> a_order, float a_maxSeconds,
+		std::vector<Cue> a_cues)
 	{
-		if (a_order.empty()) {
-			return false;
+		const bool started = !a_order.empty() && StartScene(a_slave, a_partner, a_key, a_bounded, -1, std::move(a_order), a_maxSeconds, a_cues);
+		// nothing plays: DoM's PlayJSONAnimation calls return at once and its script goes on - the lines are said now
+		std::ranges::stable_sort(a_cues, {}, &Cue::at);
+		for (auto& cue : a_cues) {
+			if (cue.run) {
+				cue.run();
+			}
 		}
-		return StartScene(a_slave, a_partner, a_key, a_bounded, -1, std::move(a_order), a_maxSeconds);
+		return started;
 	}
 	void Tick()
 	{
@@ -708,6 +805,22 @@ namespace CoD::Animator
 					it = g_running.erase(it);
 					continue;
 				}
+			}
+			// the player's weapon is being put away: the first scene starts when it is away, or after 1.5 s
+			if (it->sheathing) {
+				if (Util::WeaponOut(RE::PlayerCharacter::GetSingleton()) && now < it->sheatheUntil) {
+					++it;
+					continue;
+				}
+				it->sheathing = false;
+				Event(RE::PlayerCharacter::GetSingleton(), "IdleForceDefaultState");
+				if (!Step(*it)) {
+					End(*it);
+					it = g_running.erase(it);
+				} else {
+					++it;
+				}
+				continue;
 			}
 			// a paired scene holds both actors on the slave's spot every tick (100 ms): the animations are made for one
 			// shared root, so the captor must stand exactly where the slave stands
@@ -747,6 +860,7 @@ namespace CoD::Animator
 	{
 		Align::Reset();
 		for (auto& run : g_running) {
+			run.cues.clear();  // the lines of a scene of the game left behind are not said in this one
 			End(run);
 		}
 		g_running.clear();

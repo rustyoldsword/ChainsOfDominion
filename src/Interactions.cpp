@@ -10,6 +10,7 @@
 #include "Captivity.h"
 #include "Clothes.h"
 #include "Forms.h"
+#include "Pah.h"
 #include "PersonalityData.h"
 #include "Registry.h"
 #include "Rest.h"
@@ -18,6 +19,7 @@
 #include "Shim.h"
 
 #include <nlohmann/json.hpp>
+#include <numeric>
 
 // Diary of Mine 8.5.6f: the DOM_Actor / DOM_Keys / DOM_Interactor / DOM_Core entry points of the mind's interactions
 // and the DOM_Actor pieces the mind calls on the same alias (victim, CorrectBehaviour, behaviour modifier, hits).
@@ -148,6 +150,20 @@ namespace CoD::Interactions
 			return Settings::Bool("SingleTellToggle") && Animator::Busy(a_slave);
 		}
 
+		// a reaction line DoM's script says between two scenes (DOM_Actor.ChooseAnswer<which>, A 12534-12735) as a cue
+		// of the paired scene (Animator::Cue); the actors are looked up again when it runs
+		Animator::Cue AnswerCue(RE::Actor* a_slave, RE::Actor* a_abuser, const char* a_which, int a_at)
+		{
+			const auto slave = a_slave ? a_slave->GetHandle() : RE::ActorHandle{};
+			const auto abuser = a_abuser ? a_abuser->GetHandle() : RE::ActorHandle{};
+			return { a_at, [slave, abuser, which = std::string(a_which)] {
+						if (auto s = slave.get()) {
+							auto t = abuser.get();
+							ActorAlias::Answer(s.get(), which, t.get());
+						}
+					} };
+		}
+
 		// --- the DOM_Actor functions ------------------------------------------------------------------------------
 		// A 12935 StartPunishingByActor
 		void PunishByActor(MindT& m, RE::Actor* a_abuser, const std::string& a_reason, const std::string& a_type)
@@ -247,7 +263,10 @@ namespace CoD::Interactions
 			if (Registry::In(a_aggro, "DOMPlayerSlaverFaction") || Registry::Rank(a_aggro, "DOMPlayerSlaveFaction") == 2) {
 				return true;
 			}
-			if (Settings::Bool("sHitToggle") && Registry::In(a_aggro, "DOMPlayerSlaveFaction")) {
+			// C 3282-3288 sHitToggle: a slave of the player - DoM's, Paradise Halls' (C 3284) or Home Sweet Home's house
+			// slave (C 3286); the port tested DoM's only
+			if (Settings::Bool("sHitToggle") &&
+				(Registry::In(a_aggro, "DOMPlayerSlaveFaction") || Pah::IsPlayerSlave(a_aggro) || CoreLib::IsHshHouseSlave(a_aggro))) {
 				return true;
 			}
 			auto* followers = Forms::Get<RE::TESFaction>("PlayerFollowerFaction");
@@ -287,8 +306,12 @@ namespace CoD::Interactions
 			// A 3837 HandleAlarmOnHit: an alarmed (enemy) captive is subdued - no longer an enemy, calmed, trains combat and
 			// goes back to the player or trainer. Only stopping the combat left her in DOMPlayerEnemyFaction and
 			// running_away: she turned hostile again at once and could never be talked to (Skulvar, 16.12).
+			// Deviation: also a captive hostile to the player for another reason (owner 18.12: a slave turned hostile by
+			// its rank to the player was whipped again and again and never calmed) is subdued by the player's hit. Only
+			// hostility to the player counts - a fighter in combat with someone else, or a slave fighting her rival, is
+			// not (A 3839 tests DOMPlayerEnemyFaction only).
 			bool alarmed = false;
-			if (Registry::In(a_slave, "DOMPlayerEnemyFaction")) {
+			if (Registry::In(a_slave, "DOMPlayerEnemyFaction") || (abuser->IsPlayerRef() && a_slave->IsHostileToActor(abuser))) {
 				alarmed = true;
 				ActorAlias::Subdue(a_slave);
 				m->TrainCombat(2.0f);
@@ -303,7 +326,7 @@ namespace CoD::Interactions
 				}
 			} else {
 				if (a_slave->IsHostileToActor(abuser)) {
-					a_slave->StopAlarmOnActor();
+					Forms::StopCombatAlarm(a_slave);
 				}
 				if (!alarmed && IsAllowedToPunish(abuser)) {
 					PunishmentOnHit(*m, abuser, a_source);
@@ -325,10 +348,37 @@ namespace CoD::Interactions
 			if (RandomFloat() > m.MOD_Humility()) {
 				return;
 			}
-			// posing / masturbating behaviours are not ported (is_behaviour_pose is false): the plain reaction
-			if (RandomFloat() * 100.0f > m.pose_training()) {
+			// A 12876-12905: a slave who poses (reason 15 "didnt pose") or masturbates (reason 20 "refusing to masturbate")
+			// on order holds still when trained or warned; else she moves away from the slap and earns the reason
+			const auto held = [&m](int a_reason, const char* a_move) {
+				if (RandomFloat() * 100.0f < m.pose_training()) {  // A 12877 / 12893
+					ActorAlias::ChooseYellPain(m.akRef);
+					return;
+				}
+				if (!m.HasNextPunishmentReason(a_reason) && m.WillObeyBecauseWarned(a_reason) > 0) {  // A 12881 / 12897
+					ActorAlias::ChooseYellPain(m.akRef);
+					m.SendNotificationEmotion(m.name + " quivers from " + m.GetOwnerPossessive() + " slap but remembers " + m.GetOwnerPossessive() + " warning");
+					return;
+				}
+				ActorAlias::ChooseYellPain(m.akRef);  // A 12886 / 12902
+				// A 12887 / 12903 mind.IsPunishingFor (M 19332): whipping_reason or current_punishment_reason
+				if (!m.HasNextPunishmentReason(a_reason) && (m.whipping_reason == a_reason || m.current_punishment_reason == a_reason)) {
+					m.aa_Anim_Stagger();
+					m.SetNextPunishmentReasonOnceMessage(a_reason, std::string(a_move) + m.GetOwnerPossessive() + " slap");
+				}
+			};
+			if (m.aa_is_behaviour_pose()) {  // A 12876
+				held(15, "couldn't help but moved trying to avoid ");  // "didnt pose" (DoM's wording)
+				return;
+			}
+			if (ActorAlias::IsMasturbating(m.akRef)) {  // A 12892 is_behaviour_masturbate
+				held(20, "couldn't help but move trying to avoid ");  // "refusing to masturbate"
+				return;
+			}
+			if (RandomFloat() * 100.0f > m.pose_training()) {  // A 12909
 				m.aa_Anim_Stagger();
 			}
+			ActorAlias::ChooseYellPain(m.akRef);  // A 12912
 		}
 
 		// A 12822 StartPromising (the actor's part): a free NPC only takes promises of rapture and money
@@ -388,6 +438,8 @@ namespace CoD::Interactions
 			const auto* type = TypeByName(g_punishTypes, a_key);
 			bool        bounded = false;
 			std::string anim = type ? type->anim : std::string{};
+			// A 17107 is_bounded (tied, cuffs, armbinder, yoke, any arm device: the shared getter): the bound variant when
+			// the type has one, else the normal scene (R4)
 			if (type && m.aa_is_bounded() && !type->animBounded.empty()) {
 				anim = type->animBounded;
 				bounded = true;
@@ -395,7 +447,16 @@ namespace CoD::Interactions
 			const std::string tat = type ? (bounded ? type->tatBounded : type->tat) : std::string{};
 			PunishByActor(m, a_abuser, a_reason, a_key);
 			m.aa_ChooseAnswer(m.IsDevoted() ? "Yes" : "What");
-			Animator::Play(m.akRef, a_abuser, anim, bounded);
+			// A 17140-17183: StartJSONAnimation (scene 0), the touch line, PlayJSONAnimation(1), then
+			// PlayJSONAnimations(2, n-1) - every scene, with the slave's line between scenes 0 and 1 (it was not said)
+			std::vector<int> order(static_cast<std::size_t>(std::max(0, Animator::SceneCount(anim))));
+			std::iota(order.begin(), order.end(), 0);
+			const char* touch = Same(tat, "choke") ? "TouchNeck" : Same(tat, "spank") ? "TouchButt" : Same(tat, "slap face") ? "TouchBegin" :
+			                    Same(tat, "slap boobs")                       ? "TouchBreast" : "Sorry";  // A 17150-17165 ChooseAnswer*
+			Animator::PlayScenes(m.akRef, a_abuser, anim, bounded, std::move(order), 0.0f, { AnswerCue(m.akRef, a_abuser, touch, 1) });
+			// Deviation: the marks (TryApplyChoke / Spank / Slap / SlapBoobs, A 17150-17163) go on when the scene starts, not
+			// after its first scene; the punishment state, kinks and threat below are set at once as well (a load during the
+			// scene must not leave her punished forever)
 			if (!tat.empty()) {
 				Marks::Apply(m.akRef, tat);  // TryApplyChoke / TryApplySpank / TryApplySlap / TryApplySlapBoobs (ActorMarks.cpp)
 			}
@@ -441,16 +502,31 @@ namespace CoD::Interactions
 			const auto* type = TypeByName(g_praiseTypes, a_key);
 			bool        bounded = false;
 			std::string anim = type ? type->anim : std::string{};
+			// A 17047 is_bounded: the bound variant when the type has one, else the normal scene (R4). DoM bug, fixed:
+			// Interact_Praise did not pass do_bounded to StartJSONAnimation (A 17058), so a tied slave never played the
+			// bound variant chosen for her - only the partner's half would have run
 			if (type && m.aa_is_bounded() && !type->animBounded.empty()) {
 				anim = type->animBounded;
 				bounded = true;
 			}
-			// success: every scene; a refusal stops after the second scene (PlayJSONAnimation(1))
-			Animator::Play(m.akRef, a_abuser, anim, bounded, is_success ? -1 : 2);
+			// A 17058-17085: scene 0 (StartJSONAnimation), then success: PlayJSONAnimation(2), the touch line,
+			// PlayJSONAnimations(3, n-1); a refusal: PlayJSONAnimation(1) and "Bad". Scene 1 is the refusal: the port played
+			// it inside every successful praise (R5, 19.12)
+			std::vector<int> order{ 0 };
+			if (is_success) {
+				for (int i = 2; i < Animator::SceneCount(anim); ++i) {
+					order.push_back(i);
+				}
+			} else {
+				order.push_back(1);
+			}
+			// the line after the second scene played (position 2 of the order; past the end = when the scene ends)
+			const char* line = !is_success ? "Bad" : Same(a_key, "grope ass") ? "TouchButt" : "TouchBegin";
+			Animator::PlayScenes(m.akRef, a_abuser, anim, bounded, std::move(order), 0.0f, { AnswerCue(m.akRef, a_abuser, line, 2) });
 			if (!is_success) {
-				m.aa_ChooseAnswer("Bad");
 				return;
 			}
+			// the kinks DoM registers with the line (A 17062-17080) are registered at once (mind state, not timing)
 			if (Same(a_key, "grope ass")) {
 				m.CheckAndRegisterKink(79, 0.5f);  // "being groped"
 			} else if (Same(a_key, "hold chin")) {
@@ -1178,6 +1254,8 @@ namespace CoD::Mind
 		const auto* person = Registry::Find(akRef);
 		const B     behaviour = person ? person->behaviour : B::None;
 		const bool  waiting = behaviour == B::Wait || behaviour == B::Sandbox || behaviour == B::Fleeing || behaviour == B::RunAway;  // A 13480 (running_away: ActorAlias)
+		// A 13531 / 13565 / 13572 / 13597: wait, wait_sandbox or running_away - DoM's own test, without the cowering
+		const bool  stopped = behaviour == B::Wait || behaviour == B::Sandbox || behaviour == B::RunAway;
 		if (do_follow && (reason == 25 || aa_is_running_away())) {
 			if (waiting) {
 				ActorAlias::EnterFollowPlayerOrTrainer(akRef);  // A 13482 (not plain Follow: she may have a trainer)
@@ -1208,10 +1286,13 @@ namespace CoD::Mind
 				}
 			}
 			break;
-		case 10:  // "being a bad maid" (sweeping is not ported)
+		case 10:  // "being a bad maid"
 			if (RandomFloat() * 50.0f < submission()) {
 				aa_ChooseAnswer("Sorry");
 				SetObedientTimer(10);
+				if (stopped) {  // A 13531: she goes back to sweeping
+					ActorAlias::WorkOrder(akRef, 0);  // EnterSweep
+				}
 			} else {
 				aa_ChooseAnswer("Bad");
 				SetNextPunishmentReasonSilent(10);
@@ -1234,8 +1315,20 @@ namespace CoD::Mind
 		case 14:  // "didnt fight"
 			set_was_fighting_for_player(true);
 			break;
-		case 15:  // "didnt pose" (posing is not ported)
+		case 15:  // "didnt pose"
 			RemoveFaction("DOMFailedToPose");
+			if (stopped && RandomFloat() * 50.0f < resignation()) {  // A 13564-13569: back into the pose she broke
+				aa_ChooseAnswer("Sorry");
+				SetObedientTimer(10);
+				ActorAlias::ResumePose(akRef);
+			}
+			break;
+		case 20:  // "refusing to masturbate"
+			if (stopped && RandomFloat() * 50.0f < submission()) {  // A 13571-13578
+				aa_ChooseAnswer("Sorry");
+				SetObedientTimer(10);
+				ActorAlias::ResumeMasturbate(akRef);
+			}
 			break;
 		case 22:  // "refusing to strip"
 			if (RandomFloat() * 50.0f < humiliation()) {
@@ -1249,10 +1342,14 @@ namespace CoD::Mind
 				SetNextPunishmentReasonSilent(22);
 			}
 			break;
-		case 30:  // "being a bad worker" (work is not ported)
+		case 30:  // "being a bad worker"
 			if (RandomFloat() * 50.0f < resignation()) {
 				aa_ChooseAnswer("Sorry");
 				SetObedientTimer(10);
+				if (stopped && !InFaction("DOMActionWorking")) {  // A 13595-13599: back to her work, in her work mode
+					const int mode = Registry::Rank(akRef, "DOMWorkMode");
+					ActorAlias::WorkOrder(akRef, mode >= 1 && mode <= 6 ? mode : 1);  // EnterWork: a mode out of 1..6 is 1 (A 6263)
+				}
 			} else {
 				aa_ChooseAnswer("Bad");
 				SetNextPunishmentReasonSilent(30);

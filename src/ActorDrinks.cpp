@@ -72,11 +72,11 @@ namespace CoD::Rest::Detail
 					return;
 				}
 			}
-			if (Gear::Equipped(holder, a_form)) {
-				Gear::UnequipItem(holder, a_form, IsDeviceOrSpecial(a_form));
-			}
+			// A 9369-9376 / 9383-9389: unequipped (tight for a device / special piece) if worn, then one removed.
+			// Deviation (R6): never both in one frame - the last copy is RemoveItem alone (it takes a worn one off itself);
+			// one of several is unequipped now and removed on a later frame (Gear::TakeAway)
 			if (auto* obj = Obj(a_form)) {
-				holder->RemoveItem(obj, 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+				Gear::TakeAway(holder, obj, 1, Gear::Away::kDelete, nullptr, true, IsDeviceOrSpecial(a_form));
 			}
 		}
 
@@ -211,7 +211,9 @@ namespace CoD::Rest::Detail
 		// A 9103 OrderDrinkAlcohol
 		void DrinkAlcoholOrder(RE::Actor* a_slave, RE::Actor* a_abuser)
 		{
-			if (!a_abuser && Registry::In(a_slave, "DOMHasRestrains")) {
+			// A 9105: a restrained slave does not drink when nobody holds the cup - an order without an abuser or a group
+			// order (audit 18.12 row 8: the group order was missed and a tied slave drank)
+			if ((IsGroupOrder(a_slave) || !a_abuser) && IsRestrained(a_slave)) {
 				return;
 			}
 			auto* drink = FindAlcohol(a_slave);
@@ -387,7 +389,7 @@ namespace CoD::Rest::Detail
 			if (!m) {
 				return false;
 			}
-			if (!a_abuser && Registry::In(a_slave, "DOMHasRestrains")) {
+			if ((IsGroupOrder(a_slave) || !a_abuser) && IsRestrained(a_slave)) {  // A 9199, as A 9105
 				return false;
 			}
 			if (!a_drink) {
@@ -518,6 +520,25 @@ namespace CoD::Rest::Detail
 		}
 	}
 
+	// A 3078 OnOrderDrinkThis: the order "DrinkThis" (A 2426) - alcohol, a narcotic or a potion by the order's type
+	void OnOrderDrinkThis(RE::Actor* a_slave, RE::Actor* a_abuser, const std::string& a_type)
+	{
+		if (!a_slave) {
+			return;
+		}
+		if (a_type == "alcohol") {
+			DrinkAlcoholOrder(a_slave, a_abuser);  // A 3083
+		} else if (a_type == "narcotic") {
+			// A 3086-3089: OrderDrinkThis(sender, the_drug) - its restrained and inventory checks included (the port
+			// called DrinkNarcotic directly and skipped them)
+			if (auto* drug = ANarcotic(a_slave, a_abuser)) {
+				DoDrinkThis(a_slave, a_abuser, drug);
+			}
+		} else {
+			DoDrinkThis(a_slave, a_abuser, nullptr);  // A 3093
+		}
+	}
+
 	void DefineDrinks()
 	{
 		const auto A = [](std::string_view a_fn, Shim::Handler a_handler) { Shim::On("DOM_Actor", a_fn, std::move(a_handler)); };
@@ -571,20 +592,9 @@ namespace CoD::Rest::Detail
 		});
 		// A 3078 the order "DrinkThis": alcohol, a narcotic or a potion by the order's type
 		A("OnOrderDrinkThis", [self](C& c) {
-			auto* a = self(c);
-			if (!a) {
-				return;
-			}
-			auto*      abuser = c.Arg<RE::Actor*>(0);
-			const auto type = c.Arg<std::string>(2);
-			if (type == "alcohol") {
-				DrinkAlcoholOrder(a, abuser);
-			} else if (type == "narcotic") {
-				if (auto* drug = ANarcotic(a, abuser)) {
-					DrinkNarcotic(a, abuser, drug);
-				}
-			} else {
-				DoDrinkThis(a, abuser, nullptr);
+			if (auto* a = self(c)) {
+				OnOrderDrinkThis(a, c.Arg<RE::Actor*>(0), c.Arg<std::string>(2));
+				EndGroupOrder(a);  // A 3095
 			}
 		});
 

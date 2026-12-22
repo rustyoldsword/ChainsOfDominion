@@ -2,9 +2,9 @@
 
 #include "Personality.h"
 
-// The mind of a captive: Diary of Mine 8.5.6f DOM_Mind (moods, mood swings, mood chances, training values, the
-// answer to "does she obey this order", talking, notifications) done natively, one object per captive, kept in the
-// co-save record 'MIND'. Contract: docs-mind-contract.md (DoM line numbers in every comment of Mind*.cpp).
+// The mind of a captive or a recruited slaver (is_slaver, OnRecruited): Diary of Mine 8.5.6f DOM_Mind (moods, mood
+// swings, mood chances, training values, the answer to "does she obey this order", talking, notifications) done
+// natively, one object per DoM actor, kept in the co-save record 'MIND' (is_slave / is_slaver are saved fields). Contract: docs-mind-contract.md (DoM line numbers in every comment of Mind*.cpp).
 // The factions the content's dialogue reads (DOMMood*, DOMTrain*, DOMLove*, DOMLoyal*, DOMNb*, DOMPunishmentReason*,
 // DOMPraiseReason*, DOMIsLoveInterest, DOMPotentialSlaverFaction, ...) are written through the Registry.
 // Everything runs on the main thread.
@@ -31,6 +31,12 @@ namespace CoD::Mind
 	// DOM_Mind.SetMoodReleased (M 1358) + BeforeClear (M 1234), before the slot is cleared
 	void OnReleased(RE::Actor* a_actor, bool a_freed);
 	void Forget(RE::Actor* a_actor);  // the captive died: the mind is dropped
+	// DOM_SlaverManager.AddActor -> DOM_Mind.AfterAssign(isSlave = false, newActor, playerOwned = true) (SM 390, M 603):
+	// the mind of a recruited slaver (is_slaver), with the generated part of SetPersonality as for a capture
+	void OnRecruited(RE::Actor* a_actor, bool a_newActor, const Personality::Profile& a_profile);
+	// a slaver leaves its slot (SM 441 DoClear -> M 1234 BeforeClear); a_moodReleased: through A 1296 ReleaseOrDelete,
+	// which ran SetMoodReleased first (DOMThugRelease). A dead slaver's mind is dropped (as a captive's, Forget).
+	void OnSlaverReleased(RE::Actor* a_actor, bool a_moodReleased);
 	[[nodiscard]] bool Has(RE::Actor* a_actor);
 
 	// --- orders (Clothes, panel, dialogue) ---------------------------------------------------------------------------

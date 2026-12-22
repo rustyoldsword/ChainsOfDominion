@@ -77,6 +77,9 @@ namespace CoD::Sex
 			std::vector<std::string>              tags;
 			bool                                  aggressive{ false };
 			RE::FormID                            victim{ 0 };
+			// the captive this start began a "rape" punishment on (StartSexlabWithArrays 1512) and by whom: taken back
+			// when no scene starts (StartFailed)
+			RE::FormID                            punished{ 0 }, punisher{ 0 };
 			std::chrono::steady_clock::time_point since;
 		};
 		std::vector<Request> g_requests;
@@ -464,14 +467,73 @@ namespace CoD::Sex
 		// --- SexLab: start (1571-1678) -------------------------------------------------------------------------------
 		void StartFailed(const std::vector<RE::FormID>& a_ids, const std::string& a_tags, bool a_punishment, const std::string& a_reason, const char* a_why)
 		{
-			logger::warn("sex: SexLab did not start the scene ({}) - the timed scene runs instead", a_why);
 			std::vector<RE::Actor*> actors;
+			std::vector<RE::Actor*> busy;
 			for (auto id : a_ids) {
 				if (auto* a = ActorById(id)) {
 					actors.push_back(a);
+					if (IsActorActive(a)) {  // 141: in a SexLab scene (its animating faction / SexLabActive) or an OStim one
+						busy.push_back(a);
+					}
 				}
 			}
+			RE::FormID punished = 0, punisher = 0;
+			if (const auto it = std::ranges::find_if(g_requests, [&](const Request& r) { return r.actors == a_ids; }); it != g_requests.end()) {
+				punished = it->punished;
+				punisher = it->punisher;
+			}
 			std::erase_if(g_requests, [&](const Request& r) { return r.actors == a_ids; });
+			// An actor that is gone or already in another scene (SexLab P+ StartScene answers None for it): DoM's P+ path
+			// (StartSexlabPP 1680-1712) then started nothing at all. Deviation kept for the other failures: the timed scene
+			// runs instead. Never on an actor another scene holds - DoM's sex effects (training, moods, the punishment) on a
+			// body that is busy elsewhere (audit 18.12 row 14). The flags this start set are taken back from the actors that
+			// are free; those in the other scene are left to it.
+			if (!busy.empty() || actors.size() != a_ids.size()) {
+				// Deviation (DoM's P+ path left it running): the "rape" punishment this start began (1512
+				// StartPunishingByActor) is taken back, whether she is free or held by the other scene - it is this
+				// start's, the other scene does not end it (Mind::CancelPunishing: EndPunishing's resets, no training)
+				// not when another DoM start holds her (a scene of DoM already running on her, or a start still pending):
+				// that scene's end closes the punishment, and cancelling here would wipe its reason (review 19.12)
+				const bool otherStart = std::ranges::any_of(g_requests, [&](const Request& r) { return std::ranges::find(r.actors, punished) != r.actors.end(); });
+				if (auto* v = ActorById(punished)) {
+					if (auto* m = MindOf(v); m && !m->sex_active && !otherStart) {
+						m->CancelPunishing(ActorById(punisher));
+					}
+				}
+				for (auto* a : actors) {
+					if (std::ranges::find(busy, a) != busy.end()) {
+						continue;
+					}
+					if (auto* m = MindOf(a)) {
+						// the closing of handleSexEnd (M 11294-11319) without the scene's effects: the undress before sex
+						// back (RedressAfterSex 16566 - StartSexlabWithArrays undressed the victim, UndressActorBeforeSex
+						// 717), A 7902 OnSexEnd (canAnimateSexlab / canIdleSexlab back - OnSexStart 7921 took them -,
+						// SexlabEndScene 23631, ResumeBehaviour) and the scene flags SetSexFlags (855) / OnSexStart set.
+						// The port ran SexlabEndScene alone: the captive could not animate or idle until her next scene
+						m->RedressAfterSex(ActorById(punisher));
+						m->aa_OnSexEnd();
+						m->sex_is_non_consensual = m->sex_is_dominant = m->sex_is_threesome = m->sex_is_interracial = m->sex_with_player = false;
+						m->sex_with_animal = m->sex_with_undead = m->sex_with_creature = m->sex_with_animunculi = false;
+						m->sex_with_taboo = m->sex_with_inlaw = m->sex_with_relative = false;
+					} else {
+						// SetSexFlagsNPC (877) and HandleSexStartNPC (892) of this start. The player too: SetSexFlagsNPC
+						// marks her Aggressive (first actor) / Threesome like any NPC; she kept them after a failed start
+						for (const char* f : { "DOMAnimatingWithPlayer", "DOMAnimatingAggressive", "DOMAnimatingThreesome", "DOMAnimatingVaginal",
+								 "DOMAnimatingAnal", "DOMAnimatingOral", "DOMAnimatingSame" }) {
+							Registry::Remove(a, f);
+						}
+						// GetReadyForScene (752 / 1073) marked every actor, the player too, with DOMAnimatingFaction 2; the
+						// player and free NPCs would stay "busy in a scene" until the next load (as ActorsEndScene does)
+						if (Registry::Rank(a, "DOMAnimatingFaction") == 2) {
+							Registry::Remove(a, "DOMAnimatingFaction");
+						}
+					}
+				}
+				logger::warn("sex: SexLab did not start the scene ({}); {} - no scene (as DoM's P+ path)", a_why,
+					busy.empty() ? std::string("an actor is gone") : NameOf(busy.front()) + " is in another scene");
+				return;
+			}
+			logger::warn("sex: SexLab did not start the scene ({}) - the timed scene runs instead", a_why);
 			StartNotSexlab(actors, a_tags, a_punishment, a_reason, true);
 		}
 
@@ -1091,7 +1153,11 @@ namespace CoD::Sex
 			}
 
 			ActorsFlagsForScene(a_actors, hasPlayer, aggressive, a_tags);
-			if (aggressive && nac > 1 && MindOf(a_actors[0])) {
+			RE::FormID punished = 0;
+			if (aggressive && nac > 1 && MindOf(a_actors[0])) {  // 1511-1513
+				if (!MindOf(a_actors[0])->sex_active) {  // M 21017: in a scene already, no punishment starts
+					punished = a_actors[0]->GetFormID();
+				}
 				StartPunishingByActor(a_actors[0], a_actors[1], a_reason, "rape");
 			}
 			bool v = StringHasTag(a_tags, "Vaginal"), an = StringHasTag(a_tags, "Anal"), o = StringHasTag(a_tags, "Oral");
@@ -1132,6 +1198,8 @@ namespace CoD::Sex
 			request.tags = SplitTags(a_tags);
 			request.aggressive = aggressive;
 			request.victim = aggressive ? IdOf(victim) : 0;
+			request.punished = punished;
+			request.punisher = punished ? a_actors[1]->GetFormID() : 0;
 			request.since = std::chrono::steady_clock::now();
 			g_requests.push_back(request);
 			logger::info("sex: DoM scene for {} actor(s) to SexLab{} ({}{}, victim {})", nac, HasSexLabPPlus() ? " P+" : "", a_tags, aggressive ? ", aggressive" : "",
@@ -1635,6 +1703,16 @@ namespace CoD::Sex
 		AnimWith(a_slave, a_other, a_tag, a_punishment, a_reason, g_env.ostim);
 	}
 
+	void ResetJoin(RE::Actor* a_actor)  // SM 424-432 / S 495-503
+	{
+		for (int slot = 0; a_actor && slot < 3; ++slot) {
+			if (g_join[static_cast<std::size_t>(slot)] == a_actor->GetFormID()) {
+				ResetActorToJoin(slot, a_actor);
+				logger::info("sex: {} {:08X} left join slot {} (released)", NameOf(a_actor), a_actor->GetFormID(), slot + 1);
+			}
+		}
+	}
+
 	void StartSexWith(RE::Actor* a_slave, RE::Actor* a_abuser, const std::string& a_type, bool a_aggro, const std::string& a_reason, bool a_ostim)
 	{
 		auto* m = MindOf(a_slave);
@@ -1649,8 +1727,18 @@ namespace CoD::Sex
 	}
 
 	// =================================================================================================== life cycle
+	namespace
+	{
+		// DOM_UseOstim (dialogue conditions read it): DOM_Ostim 174-178 at start-up and DOM_MCM 4722-4726 when the toggle
+		// "SexLab before OStim (player)" changes. DoM bug, fixed: it followed the SexLab preference even without OStim
+		// installed, and stayed 0 with OStim as the only framework
+		void ApplyUseOstim() { SetGlobal("DOM_UseOstim", g_env.ostim && (!g_env.sexlab || !Opt("startSexlabPreferablyPlayer")) ? 1.0f : 0.0f); }
+	}
+
 	void Install()
 	{
+		// DOM_MCM 4713-4726: the toggle sets DOM_UseOstim at once (the port set it only on a new game / load)
+		Settings::OnChange("UseSexlabBeforeOstimPlayer", ApplyUseOstim);
 		auto* data = RE::TESDataHandler::GetSingleton();
 		g_env.sexlab = data && data->LookupModByName("SexLab.esm"sv);
 		g_env.ostim = data && data->LookupModByName("OStim.esp"sv);
@@ -1706,9 +1794,7 @@ namespace CoD::Sex
 		// DoM's Initialize: the globals the dialogue conditions read (DOM_HasSexlab, DOM_HasOstim, DOM_UseOstim)
 		SetGlobal("DOM_HasSexlab", g_env.sexlab ? 1.0f : 0.0f);
 		SetGlobal("DOM_HasOstim", g_env.ostim ? 1.0f : 0.0f);
-		// DoM bug, fixed: DOM_UseOstim (DOM_Ostim 174) followed the SexLab preference even without OStim installed, and
-		// stayed 0 with OStim as the only framework
-		SetGlobal("DOM_UseOstim", g_env.ostim && (!g_env.sexlab || !Opt("startSexlabPreferablyPlayer")) ? 1.0f : 0.0f);
+		ApplyUseOstim();  // DOM_Ostim 174
 		if (g_env.sexlab && g_env.sexlabVersion.load() < 0) {
 			Vm::CallStatic("SexLabUtil", "GetVersion", Vm::OnResult([](RE::BSScript::Variable a_v) {
 				g_env.sexlabVersion = a_v.IsInt() ? a_v.GetSInt() : 0;

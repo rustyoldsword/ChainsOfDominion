@@ -22,6 +22,9 @@ namespace CoD::Clothes
 	[[nodiscard]] bool Busy(RE::Actor* a_actor);      // DoM's equip_inventory_busy: the clothes menu refuses
 	void TryWearClothes(RE::Actor* a_actor, bool a_anim);  // DOM_Actor.TryWearClothes: the equip pass a mood change asks for
 	void EquipNow(RE::Actor* a_actor, bool a_anim, const char* a_why);  // DOM_Actor.SendOrderEquipInventory: the pass of the current orders
+	// DOM_Actor.SendOrderEquipInventoryForced: every piece on whatever the orders say (EquipInventory() defaults); a_msg,
+	// when set, is the "covering self" punishment reason for a slave that should be naked or is running away
+	void EquipForced(RE::Actor* a_actor, const std::string& a_msg, bool a_anim);
 	// the sex and bathing code (MindSex.cpp): DOM_Mind's should_* property setters (M 16634 / 16663 / 16700) change the
 	// three orders without a refusal, then the equip pass of the new orders runs (worn devices stay on)
 	void SetOrders(RE::Actor* a_actor, bool a_naked, bool a_armor, bool a_weapons, bool a_anim, const char* a_why);

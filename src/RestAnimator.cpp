@@ -99,15 +99,20 @@ namespace CoD::Rest::Detail
 			return a_list[static_cast<std::size_t>(index)];
 		}
 
+		// what this module last asked of the free camera. Per game session: a load leaves the free camera off whatever
+		// the last game had (it is not saved), so a kept "on" swallowed the next "on" (audit 17) - reset by OnGameAnimator
+		bool g_freeCamera{ false };
+
 		void FreeCamera(bool a_on)  // AN 2200 Enable / DisableFreeCamera: MiscUtil.SetFreeCameraState
 		{
-			static bool on = false;
-			if (on != a_on) {
-				on = a_on;
+			if (g_freeCamera != a_on) {
+				g_freeCamera = a_on;
 				Vm::CallStatic("MiscUtil", "SetFreeCameraState", Vm::Callback{}, a_on, 10.0f);
 			}
 		}
 	}
+
+	void OnGameAnimator() { g_freeCamera = false; }
 
 	void DefineAnimator()
 	{

@@ -22,9 +22,11 @@ namespace CoD::Capture
 	void OnGame();   // new game / load
 
 	// why this actor cannot be taken right now ("" = it can). The same text is shown to the player.
-	std::string Refusal(RE::Actor* a_target);
+	// a_fromDefeatMenu: asked from Acheron's Hunter's Pride menu, the one way to take an actor Acheron has defeated
+	std::string Refusal(RE::Actor* a_target, bool a_fromDefeatMenu = false);
 	// start an attempt on the actor (the key, the activation perk, another mod); false = refused
 	bool Try(RE::Actor* a_target);
+	bool TryFromDefeatMenu(RE::Actor* a_target);  // Hunter's Pride "Enslave" (Knockout::Choose)
 
 	// What pressing the key on this actor would do right now, without doing it and without rolling anything
 	// (the predator's eye draws this).

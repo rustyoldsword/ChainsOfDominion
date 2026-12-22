@@ -55,6 +55,26 @@ DEFAULT_VMAD = os.path.join(HERE, "..", "inventory", "esm-vmad.json")
 DEFAULT_TABLE = os.path.join(HERE, "..", "data", "shim-table.json")
 DEFAULT_EXTRAS = os.path.join(HERE, "shim_extras.json")
 DEFAULT_SKIP = ["SlaveTatsMCMMenu"]
+# The .psc of the mods were moved out of mods\ on 17.12 into this folder (same <mod>\Scripts\Source layout; the .pex
+# stay in mods\PAH Diary Of Mine\Scripts): <upstream>\Source is read when it holds sources, else the copy here, and
+# the other mods' sources are looked up in both places (mods\ first).
+BACKUP_PSC_ROOT = os.path.join(ROOT, "work", "backups", "psc_from_mods_2026-12-17")
+BACKUP_SOURCE = os.path.join(BACKUP_PSC_ROOT, "PAH Diary Of Mine", "Scripts", "Source")
+if os.path.isdir(BACKUP_PSC_ROOT):
+    DEFAULT_FOREIGN_ROOTS.append(BACKUP_PSC_ROOT)
+# The headers of Paradise Halls / AYGAS / PAH Slave Cart / HSH that the 26.11 shims were typed with came from the mod
+# "Diary Of Mine - Patches", which was later removed from mods\. The same stub sources stay in the DoM repack stage;
+# they are searched last, under the old mod name, so the generator reproduces the shims built on 26.11.
+EXTRA_SOURCE_DIRS = [("Diary Of Mine - Patches", os.path.join(ROOT, "work", "DoM_Repack", "stage", "01 Script Stubs", "Source", "Scripts"))]
+
+
+def source_dir_for(upstream):
+    """The Source folder of an upstream Scripts folder when it holds .psc files (the mod's own folder is left empty
+    since 17.12), else the backup copy of DoM's sources."""
+    own = os.path.join(upstream, "Source")
+    if os.path.isdir(own) and any(f.lower().endswith(".psc") for f in os.listdir(own)):
+        return own
+    return BACKUP_SOURCE if os.path.isdir(BACKUP_SOURCE) else own
 EXTRAS_MARKER = "; --- Chains of Dominion extras ---"
 DEFAULT_PORT_MAP = os.path.join(HERE, "..", "port-map.json")
 # script kinds (port-map.json) whose ORIGINAL source is shipped when it compiles against the shims:
@@ -355,7 +375,7 @@ class Generator:
         a set / list of script names = exactly these candidates are emitted as passthrough."""
         self.upstream = upstream
         self.version = version
-        self.source_dir = os.path.join(upstream, "Source")
+        self.source_dir = source_dir_for(upstream)
         self.strict_props = strict_props
         self.skip = sorted({s.lower() for s in (DEFAULT_SKIP if skip is None else skip)})
         self.vanilla_dirs = DEFAULT_VANILLA if vanilla_dirs is None else vanilla_dirs
@@ -432,6 +452,15 @@ class Generator:
                         for f in names:
                             if f.lower().endswith(".psc"):
                                 idx[f[:-4].lower()].append(("mod '%s'" % mod, os.path.join(d, f)))
+            if self.foreign_roots is DEFAULT_FOREIGN_ROOTS:
+                for mod, d in EXTRA_SOURCE_DIRS:
+                    try:
+                        names = sorted(os.listdir(d), key=str.lower)
+                    except OSError:
+                        continue
+                    for f in names:
+                        if f.lower().endswith(".psc"):
+                            idx[f[:-4].lower()].append(("mod '%s'" % mod, os.path.join(d, f)))
             self._foreign_index = idx
         return self._foreign_index
 

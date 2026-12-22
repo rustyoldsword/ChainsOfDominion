@@ -1,6 +1,9 @@
 #include "AcheronBridge.h"
 
+#include "../ActorAlias.h"
+#include "../Forms.h"
 #include "../Knockout.h"
+#include "../Registry.h"
 #include "Forms.h"
 
 namespace DOMFW::Acheron
@@ -260,6 +263,29 @@ namespace DOMFW::Acheron
 			}
 		}
 
+		// ours now: a slave, or a stranger tied up through the menu
+		bool Kept(RE::Actor* a_actor) { return CoD::Registry::IsCaptive(a_actor) || CoD::Registry::In(a_actor, "DOMActionTied"); }
+
+		bool Pacified(RE::Actor* a_actor) { return kwPacified && a_actor->HasKeyword(kwPacified); }
+
+		// Acheron.ReleaseActor (UndoPacify) only takes the keyword off. A pacified actor's fight reactions were cached
+		// while it was still a bandit (Acheron clears the cache when it pacifies, before we change its factions), so one
+		// of ours is calmed after it: cache cleared, combat and alarm on the player stopped (18.12)
+		void Release(RE::Actor* a_actor, const char* a_why)
+		{
+			const auto handle = a_actor->GetHandle();
+			Static("ReleaseActor", Then([handle](const RE::BSScript::Variable&) {
+				SKSE::GetTaskInterface()->AddTask([handle] {
+					auto target = handle.get();
+					if (target && Kept(target.get())) {
+						CoD::Forms::StopCombatAlarm(target.get());
+						logger::info("acheron: {} {:08X} released - ours, combat and alarm on the player cleared", target->GetName(), target->GetFormID());
+					}
+				});
+			}), a_actor);
+			logger::info("acheron: {} {:08X} no longer pacified ({})", a_actor->GetName(), a_actor->GetFormID(), a_why);
+		}
+
 		void ReleaseDue()
 		{
 			std::vector<RE::FormID> due;
@@ -267,7 +293,20 @@ namespace DOMFW::Acheron
 				std::scoped_lock lock(g_lock);
 				const auto now = Clock::now();
 				for (auto it = g_release.begin(); it != g_release.end();) {
-					if (now >= it->second) {
+					auto* actor = RE::TESForm::LookupByID<RE::Actor>(it->first);
+					if (!actor) {
+						it = g_release.erase(it);
+						continue;
+					}
+					// still in the defeat (RescueActor not run yet): kept for a later tick. Until 18.12 the entry was dropped
+					// here and the actor stayed pacified for good
+					if (IsDefeated(actor)) {
+						++it;
+						continue;
+					}
+					// a slave or a tied stranger is ours as soon as the capture is done: pacified AND hostile, Acheron's
+					// AcheronInteraction perk filters its activation, so the player could not talk to her for a minute
+					if (now >= it->second || Kept(actor)) {
 						due.push_back(it->first);
 						it = g_release.erase(it);
 					} else {
@@ -277,11 +316,54 @@ namespace DOMFW::Acheron
 			}
 			for (const auto id : due) {
 				auto* actor = RE::TESForm::LookupByID<RE::Actor>(id);
-				if (!actor || IsDefeated(actor) || !(kwPacified && actor->HasKeyword(kwPacified))) {
-					continue;
+				if (actor && Pacified(actor)) {
+					Release(actor, Kept(actor) ? "taken" : "a minute after the rescue");
 				}
-				Static("ReleaseActor", {}, actor);
-				logger::info("acheron: {} {:08X} no longer pacified", actor->GetName(), id);
+			}
+		}
+
+		// Acheron defeats whoever takes a lethal blow, ours too: a slave on the leash, dragged in a ragdoll with the quarter
+		// of health Rescue left her, was defeated with no aggressor 7 s after the collar (owner 21.12, Acheron.log
+		// "Aggressor 0 -> Register Defeat"), and lay in Acheron's bleedout for a minute while CoD went on as if she
+		// followed. Acheron has no per-actor protection, so a slave or a tied stranger it defeats is taken back at once.
+		// A runaway is left alone: the player beating her down is how she is caught.
+		void ReturnDefeatedKept()
+		{
+			auto* lists = RE::ProcessLists::GetSingleton();
+			if (!lists) {
+				return;
+			}
+			std::vector<RE::Actor*> back;
+			for (auto& handle : lists->highActorHandles) {
+				auto ptr = handle.get();
+				auto* actor = ptr.get();
+				if (actor && IsDefeated(actor) && Kept(actor) && !CoD::ActorAlias::IsRunningAway(actor)) {
+					back.push_back(actor);
+				}
+			}
+			for (auto* actor : back) {
+				{
+					std::scoped_lock lock(g_lock);
+					if (g_release.contains(actor->GetFormID())) {
+						continue;  // already rescued, Acheron's RescueActor not run yet
+					}
+				}
+				logger::info("acheron: {} {:08X} is ours but was defeated by Acheron - taken back", actor->GetName(), actor->GetFormID());
+				Rescue(actor);
+			}
+		}
+
+		// Acheron keeps its pacified actors in its co-save, our release timers are not saved: after a load every slave
+		// still pacified is released (nothing else would ever do it)
+		bool g_checkLoaded{ false };
+
+		void ReleaseLoadedCaptives()
+		{
+			for (const auto id : CoD::Registry::Captives()) {
+				auto* actor = RE::TESForm::LookupByID<RE::Actor>(id);
+				if (actor && Pacified(actor) && !IsDefeated(actor)) {
+					Release(actor, "still pacified after a load");
+				}
 			}
 		}
 	}
@@ -311,14 +393,8 @@ namespace DOMFW::Acheron
 
 	bool IsDefeated(RE::Actor* a_actor)
 	{
-		if (!g_available || !a_actor) {
-			return false;
-		}
-		const auto* state = a_actor->AsActorState();
-		if (!state || state->GetLifeState() != RE::ACTOR_LIFE_STATE::kBleedout) {
-			return false;
-		}
-		return a_actor->HasKeyword(kwDefeated) || a_actor->GetActorRuntimeData().boolFlags.all(RE::Actor::BOOL_FLAGS::kNoBleedoutRecovery);
+		// the keyword, as Acheron itself tests it: Acheron never sets the bleedout life state (see Knockout::IsDefeated)
+		return g_available && a_actor && !CoD::Forms::IsDeadState(a_actor) && a_actor->HasKeyword(kwDefeated);
 	}
 
 	bool Rescue(RE::Actor* a_actor)
@@ -359,6 +435,7 @@ namespace DOMFW::Acheron
 		g_release.clear();
 		g_busy = false;
 		g_verify = g_available;
+		g_checkLoaded = g_available;
 	}
 
 	void Tick()
@@ -375,6 +452,10 @@ namespace DOMFW::Acheron
 			RegisterOptions();
 		}
 		UpdateCaptureMode();
+		if (std::exchange(g_checkLoaded, false)) {
+			ReleaseLoadedCaptives();
+		}
+		ReturnDefeatedKept();
 		ReleaseDue();
 	}
 
@@ -409,4 +490,16 @@ namespace DOMFW::Acheron
 	}
 
 	void Select(std::int32_t a_option, RE::Actor* a_target) { SelectImpl(a_option, a_target); }
+
+	void OnCaptured(RE::Actor* a_actor)
+	{
+		if (!g_available || !a_actor || IsDefeated(a_actor) || !Pacified(a_actor)) {
+			return;
+		}
+		{
+			std::scoped_lock lock(g_lock);
+			g_release.erase(a_actor->GetFormID());
+		}
+		Release(a_actor, "taken");
+	}
 }

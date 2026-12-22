@@ -11,6 +11,11 @@ namespace CoD::CoreKeys
 	void Define();   // plugin load: shim handlers and the hot keys (Input::Bind)
 	void OnGame();   // new game / load: an open menu, the selections and the last action target are forgotten
 
+	// the abduction's helpers (Capture.cpp): main thread
+	void AnimKnockout(RE::Actor* a_victim);                           // K 10508 AnimKnockout: SetUnconscious, calmed, knocked-out idles
+	bool WitnessAlarm(RE::Actor* a_witness, RE::Actor* a_victim);     // K 10343-10347: the witness found yells for help
+	bool WitnessRescue(RE::Actor* a_victim, bool a_check);            // K 10268 isRescuedByWitness (search + alarm)
+
 	// the menus behind the slave panel's buttons that have no native page (legacy\Actions.cpp routes): main thread
 	void MenuKiss(RE::Actor* a_actor);        // DOMDoKissMenu
 	void MenuInspect(RE::Actor* a_actor);     // DOMDoInspectMenu

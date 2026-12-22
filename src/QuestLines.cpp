@@ -61,11 +61,42 @@ namespace CoD::QuestLines
 			return form && DomFile(form->GetFile(0));
 		}
 
-		// a condition that names who speaks: this NPC, this actor, the actor of this alias
+		// does the condition hold for a function value a_value (0 or 1 here)
+		bool Holds(RE::CONDITION_ITEM_DATA::OpCode a_op, float a_value, float a_comparison)
+		{
+			using Op = RE::CONDITION_ITEM_DATA::OpCode;
+			switch (a_op) {
+			case Op::kEqualTo:
+				return a_value == a_comparison;
+			case Op::kNotEqualTo:
+				return a_value != a_comparison;
+			case Op::kGreaterThan:
+				return a_value > a_comparison;
+			case Op::kGreaterThanOrEqualTo:
+				return a_value >= a_comparison;
+			case Op::kLessThan:
+				return a_value < a_comparison;
+			case Op::kLessThanOrEqualTo:
+				return a_value <= a_comparison;
+			default:
+				return false;
+			}
+		}
+
+		// a condition that names who speaks: this NPC, this actor, the actor of this alias. It names the speaker only
+		// when it is true exactly when the speaker IS that one (== 1, != 0, >= 1, > 0): true for the value 1 and false
+		// for 0. "GetIsID(Player) == 0" (anyone but the player) or "GetIsReference(X) != 1" name nobody (audit 18.12 row 4:
+		// such lines of Skyrim.esm - generic combat barks - were closed to captives). A comparison against a global
+		// (flags.global) is not read: its value is unknown at data load.
 		bool NamesSpeaker(const RE::TESConditionItem& a_item)
 		{
 			const auto& data = a_item.data;
 			if (data.object != RE::CONDITIONITEMOBJECT::kSelf || data.flags.global) {
+				return false;
+			}
+			const auto op = data.flags.opCode;
+			const float value = data.comparisonValue.f;
+			if (!Holds(op, 1.0f, value) || Holds(op, 0.0f, value)) {
 				return false;
 			}
 			const auto* param = FormParam(a_item);

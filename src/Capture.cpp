@@ -1,11 +1,15 @@
 #include "Capture.h"
 
+#include "ActorAlias.h"
 #include "Animator.h"
 #include "Captivity.h"
 #include "CoreKeys.h"
+#include "CoreLib.h"
 #include "Forms.h"
 #include "Sex.h"
 #include "Input.h"
+#include "Knockout.h"
+#include "MindState.h"
 #include "Personality.h"
 #include "Registry.h"
 #include "Settings.h"
@@ -34,6 +38,7 @@ namespace CoD::Capture
 		std::mutex             g_lock;
 		std::optional<Attempt> g_attempt;
 		std::atomic_bool       g_controlsHeld{ false };
+		std::atomic_bool       g_asking{ false };  // the "asleep - enslave now?" question is open (reset on load: its answer never comes)
 
 		float Since(const Attempt& a_attempt)
 		{
@@ -76,9 +81,10 @@ namespace CoD::Capture
 			if (auto* av = a_actor->AsActorValueOwner(); av && av->GetActorValue(RE::ActorValue::kParalysis) != 0.0f) {
 				return true;
 			}
-			// Acheron "defeated" and Knockout Extensions hold their victims in a bleedout that does not recover
-			return state->GetLifeState() == RE::ACTOR_LIFE_STATE::kBleedout &&
-			       a_actor->GetActorRuntimeData().boolFlags.all(RE::Actor::BOOL_FLAGS::kNoBleedoutRecovery);
+			// Acheron "defeated" (its keyword: the bleedout life state is never set, 18.12) and Knockout Extensions' bleedout
+			// that does not recover
+			return Knockout::IsDefeated(a_actor) || (state->GetLifeState() == RE::ACTOR_LIFE_STATE::kBleedout &&
+			                                         a_actor->GetActorRuntimeData().boolFlags.all(RE::Actor::BOOL_FLAGS::kNoBleedoutRecovery));
 		}
 
 		bool Detects(RE::Actor* a_observer, RE::Actor* a_who)
@@ -268,6 +274,18 @@ namespace CoD::Capture
 			Vm::CallNative(a_target, "StartCombat", Vm::Callback{}, std::move(victim));
 		}
 
+		// K 10743: the second witness pass ("Witness alarm at end"), on the victim as she stands at the end of the attempt.
+		// A victim DoM took had already lost her crime faction then (A 9411 SetCrimeFaction(None), run by AfterAssign inside
+		// DOM02.Capture), so its search found nobody (K 10282): the pass only ever sounded for a victim not taken - knocked
+		// out because of a witness (K 10741), or refused for want of a slot. A captive is skipped here the same way (her
+		// SetCrimeFaction(None) is a queued Papyrus call and may not have run yet).
+		void WitnessesAtEnd(RE::Actor* a_target)
+		{
+			if (a_target && !Registry::IsCaptive(a_target)) {
+				CoreKeys::WitnessRescue(a_target, Settings::Bool("AlarmToggleWitness2"));
+			}
+		}
+
 		void Finish(RE::FormID a_target)
 		{
 			auto* target = RE::TESForm::LookupByID<RE::Actor>(a_target);
@@ -284,7 +302,32 @@ namespace CoD::Capture
 				Outcome(false, "the victim died");
 				return;
 			}
-			Captivity::Bind(target);
+			// SM 308 / SM 412: taken meanwhile by another capture (the abduction spell or a bleed-out effect during the
+			// capture scene, through DOM_SlaveManager.Capture) - not bound a second time, no second slot (audit 17)
+			if (Registry::IsCaptive(target)) {
+				Outcome(false, "already a captive");
+				return;
+			}
+			const auto woken = Captivity::Bind(target);
+			if (const auto* state = target->AsActorState()) {
+				// K 10977-10978 (SendCaptureAnimationEvent, every capture): the victim is conscious again. Knockout Extensions
+				// and Acheron hand theirs back themselves (Bind -> Knockout::Wake answers 1 / -1); 0 = unconscious the vanilla
+				// way (DoM's stun spell, K 10514 AnimKnockout of a witnessed attempt, the knockout panel without Knockout
+				// Extensions) - left so, the new slave counted as passed out and refused every order (audit 1)
+				if (woken == 0 && state->IsUnconscious()) {
+					Vm::CallNative(target, "SetUnconscious", Vm::Callback{}, false);
+					logger::info("capture: {:08X} was unconscious (vanilla) - SetUnconscious(false) (K 10978)", a_target);
+				}
+				// Deviation: a bleed-out with no recovery (a defeat mod's flag, IsDown) is taken here as one lying down. DoM
+				// took a bleeding-out victim as "wounded" (K 10436) and left her bleed-out as it was: a vanilla one, which
+				// ends by itself. The flag belongs to the mod that put her down (DoM's own LockActor / UnlockActor once set
+				// and cleared it, SM 269 / 292, commented out in 8.5.6f); left on, the new slave lay in bleed-out for good.
+				// Cleared, she is the victim DoM took: her bleed-out ends by itself.
+				if (state->IsBleedingOut() && target->GetActorRuntimeData().boolFlags.all(RE::Actor::BOOL_FLAGS::kNoBleedoutRecovery)) {
+					Vm::CallNative(target, "SetNoBleedoutRecovery", Vm::Callback{}, false);
+					logger::info("capture: {:08X} was in a bleed-out without recovery - recovery allowed again", a_target);
+				}
+			}
 			const bool ok = Captivity::Enslave(target, how);
 			{
 				std::scoped_lock lock(g_lock);
@@ -292,18 +335,27 @@ namespace CoD::Capture
 					g_attempt->committed = Since(*g_attempt);
 				}
 			}
+			if (ok) {
+				if (auto* mind = Mind::Find(target)) {
+					mind->TrainFear(20.0f);  // K 10737: fear boost for abduction
+				}
+			}
 			Outcome(ok, ok ? "captured" : "could not be enslaved");
+			WitnessesAtEnd(target);  // K 10743
 		}
 
 		void OnKey(bool a_modifier)
 		{
+			// K 743-746: the abduction and favor keys (with or without the modifier) do nothing while the player is in a
+			// SexLab (or OStim) scene of her own
+			if (Sex::IsAnimating(RE::PlayerCharacter::GetSingleton())) {
+				return;
+			}
 			auto* pick = RE::CrosshairPickData::GetSingleton();
 			auto  ref = pick ? pick->GetActiveTarget().get() : nullptr;
 			auto* target = ref ? ref->As<RE::Actor>() : nullptr;
 			if (a_modifier) {  // DoM's abduction key with the modifier: DOMDoFavor (as the favor key without it)
-				if (!Sex::IsAnimating(RE::PlayerCharacter::GetSingleton())) {
-					CoreKeys::Favor(target);
-				}
+				CoreKeys::Favor(target);
 				return;
 			}
 			if (target) {
@@ -348,6 +400,12 @@ namespace CoD::Capture
 				map->ToggleControls(RE::ControlMap::UEFlag::kMovement, true, false);
 			}
 		}
+		// R8: the attempt's other holds end with it. TDM's lock lives in TDM, not in the save: an attempt cut off by the
+		// load would leave it switched off (its 120 s cap is a delayed step of the old game, which no longer runs).
+		// The scene, the struggle and the delayed steps of the attempt (AnimateThenFinish, Knockout::Choose) are dropped
+		// by Animator::OnGame, Struggle::OnGame and the session check of DOMFW::RunEvery.
+		DOMFW::TargetLock::Release("game loaded");
+		g_asking = false;  // a question of the old game is never answered (Hud.cpp drops its answer)
 	}
 
 	bool InProgress()
@@ -356,7 +414,7 @@ namespace CoD::Capture
 		return g_attempt.has_value();
 	}
 
-	std::string Refusal(RE::Actor* a_target)
+	std::string Refusal(RE::Actor* a_target, bool a_fromDefeatMenu)
 	{
 		auto* player = RE::PlayerCharacter::GetSingleton();
 		if (!a_target || !player || a_target->IsPlayerRef()) {
@@ -371,6 +429,11 @@ namespace CoD::Capture
 		if (Registry::IsCaptive(a_target) || Registry::In(a_target, "DOMActorFaction")) {
 			return "Can not abduct a slave or slaver";
 		}
+		// owner 18.12: an actor Acheron has defeated is Acheron's until it is handed over through the Hunter's Pride menu
+		// (Enslave there rescues it first); the key took it as a slave that stayed in Acheron's defeat
+		if (!a_fromDefeatMenu && Knockout::IsDefeated(a_target)) {
+			return std::string(a_target->GetDisplayFullName()) + " is defeated - choose Enslave in the Hunter's Pride menu";
+		}
 		if (Forms::InFaction(a_target, Forms::Get<RE::TESFaction>("PlayerFollowerFaction")) ||
 			Forms::FactionRank(a_target, Forms::Get<RE::TESFaction>("CurrentFollowerFaction")).value_or(-2) >= 0 || a_target->IsPlayerTeammate()) {
 			return "Can not abduct a follower";
@@ -380,6 +443,11 @@ namespace CoD::Capture
 		}
 		if (Registry::In(a_target, "DOMActorInTransfer")) {
 			return "Can not abduct a slave or slaver being transfered";
+		}
+		// SM 335-338 (DOM_SlaveManager.Capture): Home Sweet Home's house slave is not taken. Deviation: DoM returned
+		// None silently there, after the capture scene; the refusal is told before it, with K 10578's words.
+		if (CoreLib::IsHshHouseSlave(a_target)) {
+			return "Can not abduct a slave or slaver";
 		}
 		const auto has = [&](const char* a_keyword) {
 			auto* keyword = Forms::Get<RE::BGSKeyword>(a_keyword);
@@ -469,8 +537,21 @@ namespace CoD::Capture
 		// sitting victim stayed on its chair (owner, 01.12). A sleeper is woken first: asleep, the new slave counts as
 		// passed out and the mind refuses every behaviour - it stayed in bed with no behaviour (proved 28.11, Spirit of a
 		// Warrior: "none -> fleeing refused (captured)").
+		bool PlayerSheathed()
+		{
+			const auto* state = RE::PlayerCharacter::GetSingleton()->AsActorState();
+			return !state || state->GetWeaponState() == RE::WEAPON_STATE::kSheathed;
+		}
+
 		void AnimateThenFinish(RE::FormID a_target, How a_how)
 		{
+			// DOM_Util.CalmActorFast on the captor (SheatheWeapon + 1 s if drawn) before the paired scene. The struggle puts
+			// the weapon away on the conscious path; an Acheron victim has no struggle, and the scene played on a player
+			// with her sword drawn left her "drawn" but unable to swing (bAnimationDriven stuck, 18.12)
+			if (!PlayerSheathed()) {
+				RE::PlayerCharacter::GetSingleton()->DrawWeaponMagicHands(false);
+				logger::info("capture: weapon drawn - put away before the capture scene");
+			}
 			struct Stage
 			{
 				bool  scene{ false };   // getting up first, then the scene
@@ -485,6 +566,8 @@ namespace CoD::Capture
 					Util::StandUpActorFast(target);  // ExitBed / ExitChairFront (DOMInteractionPerk.DOMWakeUp)
 				}
 			}
+			// R8: RunEvery drops this step once a save is loaded - no scene, no AI-driven player, no capture of the old game
+			// (the scene itself is ended by Animator::OnGame, the attempt by OnGame here)
 			DOMFW::RunEvery(std::chrono::milliseconds(250), [a_target, a_how, stage] {
 				auto* target = RE::TESForm::LookupByID<RE::Actor>(a_target);
 				if (!target || Forms::IsDeadState(target)) {
@@ -513,7 +596,8 @@ namespace CoD::Capture
 							state ? static_cast<int>(std::to_underlying(state->GetSitSleepState())) : -1);
 						LeaveFurniture(target, true);
 					}
-					if (!up && stage->left > 0.0f) {
+					// the sheathe takes about a second: 1.5 s at most, then the scene plays anyway
+					if ((!up && stage->left > 0.0f) || (!PlayerSheathed() && stage->left > 3.5f)) {
 						return true;
 					}
 					if (!up) {
@@ -533,14 +617,15 @@ namespace CoD::Capture
 			});
 		}
 
-		bool Begin(RE::Actor* a_target, bool a_sleepConfirmed);
+		bool Begin(RE::Actor* a_target, bool a_sleepConfirmed, bool a_fromDefeatMenu = false);
 	}
 
 	bool Try(RE::Actor* a_target) { return Begin(a_target, false); }
+	bool TryFromDefeatMenu(RE::Actor* a_target) { return Begin(a_target, false, true); }
 
 	namespace
 	{
-	bool Begin(RE::Actor* a_target, bool a_sleepConfirmed)
+	bool Begin(RE::Actor* a_target, bool a_sleepConfirmed, bool a_fromDefeatMenu)
 	{
 		if (InProgress() || Struggle::Running()) {
 			return false;
@@ -550,7 +635,7 @@ namespace CoD::Capture
 			logger::info("capture: key refused - another mod's scene is running (_SG_SceneBusy)");
 			return false;
 		}
-		if (const auto refusal = Refusal(a_target); !refusal.empty()) {
+		if (const auto refusal = Refusal(a_target, a_fromDefeatMenu); !refusal.empty()) {
 			if (refusal != "no target") {
 				Notify(refusal);
 				logger::info("capture: {} {:08X} refused - {}", a_target->GetDisplayFullName(), a_target->GetFormID(), refusal);
@@ -559,7 +644,9 @@ namespace CoD::Capture
 		}
 		auto*       player = RE::PlayerCharacter::GetSingleton();
 		std::string why;
-		const auto  how = Classify(a_target, why);
+		// from Acheron's menu the victim was down when the player chose: Acheron has just handed it over (rescued, still
+		// pacified), so it is taken as one lying unconscious - floor scene, no struggle - whatever it looks like now
+		const auto how = a_fromDefeatMenu ? std::optional<How>(How::Unconscious) : Classify(a_target, why);
 		if (!how) {
 			if (g_outcomeListener) {
 				g_outcomeListener(a_target, false, "sees you coming");
@@ -569,43 +656,45 @@ namespace CoD::Capture
 			Alarm(a_target);
 			return false;
 		}
+		// K 10727 isRescuedByWitness(alarmToggleWitness): the witness found (the predator's eye search, Prey.cpp) yells
+		// for help (K 10344) and the victim is knocked out (K 10741 AnimKnockout) - she does not fight the player, and the
+		// next try takes her as one lying unconscious. Then the second pass (K 10743). Until 19.12 the victim attacked.
 		if (g_witnessCheck && Settings::Bool("AlarmToggleWitness") && *how != How::Trusting) {
-			if (auto* witness = g_witnessCheck(a_target)) {
-				Notify(std::string(witness->GetDisplayFullName()) + " saw everything!");
-				logger::info("capture: {} {:08X} failed - witness {} {:08X} (alarm raised)", a_target->GetDisplayFullName(), a_target->GetFormID(),
-					witness->GetDisplayFullName(), witness->GetFormID());
+			if (auto* witness = g_witnessCheck(a_target); witness && CoreKeys::WitnessAlarm(witness, a_target)) {
+				logger::info("capture: {} {:08X} failed - witness {} {:08X} raised the alarm, the victim is knocked out", a_target->GetDisplayFullName(),
+					a_target->GetFormID(), witness->GetDisplayFullName(), witness->GetFormID());
 				if (g_outcomeListener) {
 					g_outcomeListener(a_target, false, "a witness saw it");
 				}
-				Alarm(a_target);
+				CoreKeys::AnimKnockout(a_target);
+				WitnessesAtEnd(a_target);
 				return false;
 			}
 		}
 		const auto id = a_target->GetFormID();
 		if (*how == How::Asleep && !a_sleepConfirmed) {
 			// the owner's rule (28.11): a sleeper is never taken by one key press - the player is asked first
-			static std::atomic_bool asking{ false };
-			if (asking.exchange(true)) {
+			if (g_asking.exchange(true)) {
 				return false;  // the question is already open
 			}
 			const std::string name = a_target->GetDisplayFullName();
 			const bool        asked = Confirm(
                 name + " is asleep.\nEnslave " + name + " now?",
                 [id] {
-                    asking = false;
+                    g_asking = false;
                     if (auto* target = RE::TESForm::LookupByID<RE::Actor>(id)) {
                         Begin(target, true);
                     }
                 },
                 [id, name] {
-                    asking = false;
+                    g_asking = false;
                     logger::info("capture: {} {:08X} left asleep (the player said no)", name, id);
                     if (g_outcomeListener) {
                         g_outcomeListener(RE::TESForm::LookupByID<RE::Actor>(id), false, "not confirmed");
                     }
                 });
 			if (!asked) {
-				asking = false;
+				g_asking = false;
 			}
 			logger::info("capture: {} {:08X} is asleep - {}", name, id, asked ? "asking the player first" : "the question could not be shown, not taken");
 			return asked;
@@ -640,27 +729,43 @@ namespace CoD::Capture
 		if ((a_target->IsEssential() || a_target->IsProtected()) && a_target->GetActorBase() && a_target->GetActorBase()->IsUnique()) {
 			Notify(std::string(a_target->GetDisplayFullName()) + " matters to someone's story - holding them may break a quest");
 		}
+		// K 10961 SendCaptureAnimationEvent: the victim's "attacked" line (DOM_Dialogue.ChooseAttackAnswer) as the capture
+		// starts - before the struggle or the capture scene
+		ActorAlias::DialogueAnswer(a_target, "Attack");
+		static constexpr const char* lines[] = { "You quietly check your fallen prey ", "You surprise your prey in its sleep: ", "You sneak behind ",
+			"Trustfully in your hands: ", "Wounded and unaware of your attack: ", "You manage to overwhelm " };
 		const bool conscious = *how == How::ByForce;
-		if (conscious && Struggle::Begin(a_target, Behind(a_target, player), [id](RE::Actor*, bool a_escaped) {
+		if (conscious && Struggle::Begin(a_target, Behind(a_target, player), [id](RE::Actor*, Struggle::Result a_result) {
 				{
 					std::scoped_lock lock(g_lock);
 					if (g_attempt && g_attempt->target == id) {
 						g_attempt->struggle = Since(*g_attempt);
+					} else {
+						return;  // the attempt is gone (a load): nothing of it runs
 					}
 				}
-				if (a_escaped) {
-					auto* victim = RE::TESForm::LookupByID<RE::Actor>(id);
+				auto* victim = RE::TESForm::LookupByID<RE::Actor>(id);
+				switch (a_result) {
+				case Struggle::Result::Escaped:
 					Notify(std::string(victim ? victim->GetDisplayFullName() : "Your prey") + " breaks free");
 					Outcome(false, "broke free of the struggle");
 					Alarm(victim);
-				} else {
+					break;
+				case Struggle::Result::NotPlayed:
+					// the QTE did not start or never answered: nothing was decided - the capture goes on as one without the
+					// QTE (DoM's: capture scene, then capture), not as a won struggle that binds her with no scene (audit 17)
+					if (victim) {
+						Notify(std::string(lines[static_cast<std::size_t>(How::ByForce)]) + victim->GetDisplayFullName());
+					}
+					AnimateThenFinish(id, How::ByForce);
+					break;
+				default:
 					Finish(id);
+					break;
 				}
 			})) {
 			return true;  // the struggle decides
 		}
-		static constexpr const char* lines[] = { "You quietly check your fallen prey ", "You surprise your prey in its sleep: ", "You sneak behind ",
-			"Trustfully in your hands: ", "Wounded and unaware of your attack: ", "You manage to overwhelm " };
 		Notify(std::string(lines[static_cast<std::size_t>(*how)]) + a_target->GetDisplayFullName());
 		AnimateThenFinish(id, *how);
 		return true;

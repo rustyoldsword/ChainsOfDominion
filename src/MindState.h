@@ -304,6 +304,7 @@ namespace CoD::Mind
 		bool aa_canRunAway() const;
 		bool aa_is_moving() const;
 		bool aa_is_bounded() const;
+		bool aa_is_restrained() const;  // A 4554 is_restrained: tied / restraint states only (ActorAlias::IsRestrained)
 		bool aa_is_leashed() const;
 		bool aa_is_naked() const;
 		bool aa_is_running_away() const;  // ActorAlias (running_away)

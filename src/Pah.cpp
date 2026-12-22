@@ -1,5 +1,6 @@
 #include "Pah.h"
 
+#include "CoreLib.h"
 #include "Devices.h"
 #include "Forms.h"
 #include "MindState.h"
@@ -507,6 +508,55 @@ namespace CoD::Pah
 	bool IsWeaponWhip(RE::TESForm* a) { return p.whip && a == p.whip; }
 	int  TrainingRank(RE::Actor* a_actor, int a_index) { return FromFaction(a_actor, a_index); }
 
+	void ClearCanBeCaptured(RE::Actor* a_actor)  // P 1103
+	{
+		if (p.CanBeCaptured && a_actor && !IsPlayer(a_actor)) {
+			Remove(a_actor, p.CanBeCaptured);
+		}
+	}
+
+	void ClearCanNotBeCaptured(RE::Actor* a_actor)  // P 1110
+	{
+		if (p.CanNotBeCaptured && a_actor && !IsPlayer(a_actor)) {
+			Remove(a_actor, p.CanNotBeCaptured);
+		}
+	}
+
+	void SetCanNotBeCaptured(RE::Actor* a_actor)  // P 1118
+	{
+		if (p.CanNotBeCaptured && a_actor && !IsPlayer(a_actor)) {
+			Set(a_actor, p.CanNotBeCaptured, 1);
+		}
+	}
+
+	void SetHasBeenPlayerSlave(RE::Actor* a_actor, int a_rank)  // P 458
+	{
+		if (p.HasBeenPlayerSlave && a_actor && !IsPlayer(a_actor)) {
+			Set(a_actor, p.HasBeenPlayerSlave, a_rank);
+		}
+	}
+
+	void ReleaseSlave(RE::Actor* a_actor)  // P 1393
+	{
+		// DoM bug, fixed: DoM called PAH.GetSlave without testing PAH (P 1394), a Papyrus error without Paradise Halls
+		if (!Present() || !a_actor) {
+			return;
+		}
+		// Deviation: DoM asked PAH.GetSlave first and took her off the cart only when PAH had her (P 1394-1397); the slave
+		// alias comes back through a callback here, so the cart is asked first - RemoveActorFromTransport does nothing to
+		// an actor that is not on it. Then PAH.GetSlave(akTarget).ReleaseSlave(), by name.
+		CoreLib::ReleaseFromCart(a_actor);  // P 1397 DOM01.ReleaseFromCart(akTarget) ; Just in case
+		const auto name = std::string(a_actor->GetDisplayFullName());
+		Vm::CallMethod(p.core, "PAHCore", "GetSlave", Vm::OnResult([name](RE::BSScript::Variable a_slave) {
+			if (auto object = a_slave.IsObject() ? a_slave.GetObject() : nullptr) {
+				Vm::Callback none;
+				Vm::Get()->DispatchMethodCall(object, "ReleaseSlave", RE::MakeFunctionArguments(), none);
+				logger::info("pah: {} released by Paradise Halls", name);
+			}
+		}),
+			a_actor);
+	}
+
 	void Install()
 	{
 		p = {};
@@ -629,12 +679,7 @@ namespace CoD::Pah
 		P("wornLeash", [A](C& c) { c.Return(Devices::WornPahLeash(A(c, 0))); });
 		P("HasCountAsNaked", [A](C& c) { c.Return(Devices::WornCountsAsNaked(A(c, 0))); });
 		P("hasKeywordRestraint", [](C& c) { c.Return(Devices::IsPahRestraint(c.Arg<RE::TESForm*>(0))); });
-		P("SetHasBeenPlayerSlaveFaction", [A](C& c) {  // P 458
-			auto* actor = A(c, 0);
-			if (p.HasBeenPlayerSlave && actor && !IsPlayer(actor)) {
-				Set(actor, p.HasBeenPlayerSlave, c.Arg<std::int32_t>(1));
-			}
-		});
+		P("SetHasBeenPlayerSlaveFaction", [A](C& c) { SetHasBeenPlayerSlave(A(c, 0), c.Arg<std::int32_t>(1)); });  // P 458
 		P("CleanFactions", [A](C& c) {  // P 465
 			auto* actor = A(c, 0);
 			if (Present() && actor && !IsPlayer(actor)) {
@@ -740,9 +785,9 @@ namespace CoD::Pah
 		P("GetMoodMessage", [A](C& c) { c.Return(MoodMessage(A(c, 0), false)); });
 		P("GetMood", [A](C& c) { c.Return(MoodMessage(A(c, 0), true)); });
 		P("SetMoodFaction", [A](C& c) { SetMoodFaction(A(c, 0), c.Arg<std::string>(1)); });
-		P("ClearCanBeCaptured", [A](C& c) { if (p.CanBeCaptured && !IsPlayer(A(c, 0))) { Remove(A(c, 0), p.CanBeCaptured); } });
-		P("ClearCanNotBeCaptured", [A](C& c) { if (p.CanNotBeCaptured && !IsPlayer(A(c, 0))) { Remove(A(c, 0), p.CanNotBeCaptured); } });
-		P("SetCanNotBeCaptured", [A](C& c) { if (p.CanNotBeCaptured && A(c, 0) && !IsPlayer(A(c, 0))) { Set(A(c, 0), p.CanNotBeCaptured, 1); } });
+		P("ClearCanBeCaptured", [A](C& c) { ClearCanBeCaptured(A(c, 0)); });
+		P("ClearCanNotBeCaptured", [A](C& c) { ClearCanNotBeCaptured(A(c, 0)); });
+		P("SetCanNotBeCaptured", [A](C& c) { SetCanNotBeCaptured(A(c, 0)); });
 		P("ClearFactions", [A](C& c) {  // P 1402
 			auto* actor = A(c, 0);
 			if (!Present() || !actor) {
@@ -830,23 +875,7 @@ namespace CoD::Pah
 				"summoned following PAH slave");
 		});
 		P("IsToBeSummoned", [](C& c) { c.Return(Present() && IsToBeSummoned(c.Arg<RE::BGSRefAlias*>(0), c.Arg<bool>(1))); });
-		P("ReleaseSlave", [A](C& c) {  // P 1393
-			auto* actor = A(c, 0);
-			// DoM bug, fixed: DoM called PAH.GetSlave without testing PAH (P 1394), a Papyrus error without Paradise Halls
-			if (!Present() || !actor) {
-				return;
-			}
-			// DOM01.ReleaseFromCart (P 1397): carts are not ported; then PAH.GetSlave(akTarget).ReleaseSlave(), by name
-			const auto name = std::string(actor->GetDisplayFullName());
-			Vm::CallMethod(p.core, "PAHCore", "GetSlave", Vm::OnResult([name](RE::BSScript::Variable a_slave) {
-				if (auto object = a_slave.IsObject() ? a_slave.GetObject() : nullptr) {
-					Vm::Callback none;
-					Vm::Get()->DispatchMethodCall(object, "ReleaseSlave", RE::MakeFunctionArguments(), none);
-					logger::info("pah: {} released by Paradise Halls", name);
-				}
-			}),
-				actor);
-		});
+		P("ReleaseSlave", [A](C& c) { ReleaseSlave(A(c, 0)); });  // P 1393
 		P("IsLeashPointInUse", [](C& c) {
 			if (Present()) {
 				NotPorted("IsLeashPointInUse");

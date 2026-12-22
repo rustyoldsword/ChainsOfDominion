@@ -76,6 +76,14 @@ def main():
     pex = sorted(f for f in os.listdir(pex_dir) if f.lower().endswith(".pex")) if os.path.isdir(pex_dir) else []
     data = ["shim-table.json", "forms.json", "settings-schema.json", "anchors.json"]
 
+    # mandatory static checks: a failure installs nothing (check_runtime covers what the owner met in game on 19.12)
+    for script in ("check_handlers.py", "check_runtime.py"):
+        r = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "tools", script)], capture_output=True, text=True)
+        if r.returncode != 0:
+            print(r.stdout[-6000:], r.stderr[-2000:])
+            sys.exit("%s failed - nothing was installed" % script)
+        print("%s: OK" % script)
+
     bad = {}
     for p in [dll] + [os.path.join(pex_dir, f) for f in pex] + [os.path.join(ROOT, "data", f) for f in data]:
         hit = leaks(p)

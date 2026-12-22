@@ -1,3 +1,5 @@
+#include "Forms.h"
+#include "Registry.h"
 #include "Util.h"
 
 // C API for other SKSE plugins (Home Sweet Home NG, RUS-300). Chains of Dominion keeps the ranks of the
@@ -7,7 +9,17 @@
 // RemoveFromFaction semantics). Main thread only. Found with GetProcAddress(GetModuleHandle("ChainsOfDominion.dll")).
 extern "C"
 {
-	__declspec(dllexport) std::int32_t CoD_ApiVersion() { return 1; }
+	// 1: the faction functions below; 2: CoD_IsDomActor
+	__declspec(dllexport) std::int32_t CoD_ApiVersion() { return 2; }
+
+	// a living DOM_Actor of the player: a captive or a recruited slaver (the test of ActorAlias::IsDomActor, which
+	// every behaviour order of CoD takes). Home Sweet Home NG asks it for a camp guard: CoD sends its slavers and
+	// captive trainers to guard an HSH camp (DOM_Actor.EnterGuardCamp, A 6222-6232 -> PAHOPortable.StandGuard), and
+	// HSH's PHHSHPortableCellScript.CheckGuard keeps such a guard only while this answers true.
+	__declspec(dllexport) bool CoD_IsDomActor(RE::Actor* a_actor)
+	{
+		return a_actor && (CoD::Registry::IsCaptive(a_actor) || CoD::Registry::IsSlaver(a_actor)) && !CoD::Forms::IsDeadState(a_actor);
+	}
 
 	__declspec(dllexport) std::int32_t CoD_GetFactionRank(RE::Actor* a_actor, RE::TESFaction* a_faction)
 	{

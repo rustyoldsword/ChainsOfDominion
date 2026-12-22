@@ -215,7 +215,7 @@ namespace CoD::ActorAlias
 			} else if (masturbate) {
 				MasturbateTrainees(a_trainer);
 			} else if (restrain) {
-				SecureTraineesOf(a_trainer, false);
+				SecureTraineesOf(a_trainer, 0);
 			}
 		}
 
@@ -488,10 +488,11 @@ namespace CoD::ActorAlias
 	{
 		const auto A = [](std::string_view a_fn, Shim::Handler a_handler) { Shim::On("DOM_Actor", a_fn, std::move(a_handler)); };
 		const auto self = [](C& c) -> RE::Actor* {
+			// a slave master or a recruited slaver (DOMThugSlaveSex A 6288 on a slaver slot; DOM_Keys' trainer menus)
 			auto* a = c.SelfActor();
-			if (!IsCaptive(a)) {
+			if (!IsDomActor(a)) {
 				if (a) {
-					logger::info("training: {:08X} is no captive - the training order is for captive trainers only", a->GetFormID());
+					logger::info("training: {:08X} is neither a captive nor a slaver - no training order", a->GetFormID());
 				}
 				return nullptr;
 			}

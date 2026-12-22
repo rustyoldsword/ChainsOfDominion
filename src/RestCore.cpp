@@ -138,6 +138,8 @@ namespace CoD::Rest
 		Detail::OnGameSlavers();
 		Detail::OnGameGrab();
 		Detail::OnGamePersona();
+		Detail::OnGameAnimator();
+		Detail::OnGameRoutes();
 	}
 
 	void Tick()
@@ -161,6 +163,7 @@ namespace CoD::Rest
 		}
 		Detail::TickMarks();
 		Detail::TickLeash();
+		Detail::TickSlavers();
 	}
 
 	void Save(SKSE::SerializationInterface* a_serde)

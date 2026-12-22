@@ -113,17 +113,14 @@ namespace CoD::ActorAlias
 		A("set:behaviour", [](C& c) { if (auto* a = Self(c)) { SetBehaviourByName(a, c.Arg<std::string>(0)); } });
 		A("get:canMove", [](C& c) { c.Return(CanMove(c.SelfActor())); });
 		A("set:canMove", [](C& c) { if (auto* a = Self(c)) { SetRestrainedState(a, !c.Arg<bool>(0)); } });
-		A("get:canIdle", [](C& c) { c.Return(!Registry::In(c.SelfActor(), "DOMIdleNotAllowed")); });
-		A("get:canIdleSoft", [](C& c) { c.Return(!Registry::In(c.SelfActor(), "DOMIdleNotAllowed")); });
+		A("get:canIdle", [](C& c) { c.Return(CanIdle(c.SelfActor())); });          // A 246-306 (R1: was the flag alone)
+		A("get:canIdleSoft", [](C& c) { c.Return(CanIdleSoft(c.SelfActor())); });  // A 315
 		A("set:canIdle", [](C& c) {
 			if (auto* a = Self(c)) {
 				c.Arg<bool>(0) ? Registry::Remove(a, "DOMIdleNotAllowed") : Registry::SetRank(a, "DOMIdleNotAllowed", 1);
 			}
 		});
-		A("get:canAnimate", [](C& c) {  // A 149
-			auto* a = c.SelfActor();
-			c.Return(a && a->Is3DLoaded() && !Registry::In(a, "DOMAnimatingFaction") && !a->IsOnMount() && !Animator::Busy(a) && !Sex::IsAnimating(a));
-		});
+		A("get:canAnimate", [](C& c) { c.Return(CanAnimate(c.SelfActor())); });  // A 149, the shared getter
 		A("get:canAnimateLocal", [](C& c) { c.Return(!Animator::Busy(c.SelfActor())); });
 		A("get:canAnimateGlobal", [](C& c) { c.Return(true); });
 		for (const char* name : { "set:canAnimate", "set:canAnimateLocal", "set:canAnimateGlobal", "set:behaviour_working", "set:reset_on_behaviour_change",
@@ -160,10 +157,9 @@ namespace CoD::ActorAlias
 			const auto st = StateOf(c.SelfActor());
 			c.Return(st != State::WaitInBag && st != State::RunningAway && st != State::RestrainedInFurniture);
 		});
-		A("CanAnimateActor", [](C& c) {
-			auto* a = c.SelfActor();
-			c.Return(a && a->Is3DLoaded() && !Animator::Busy(a) && !Registry::In(a, "DOMAnimatingFaction") && !Sex::IsAnimating(a));  // not in a sex scene (A 136)
-		});
+		// A 90 canAnimate && canAnimateLocal: the shared CanAnimate holds both (3D, not mounted - A 162, missing in this copy -
+		// no SexLab / OStim scene, no DoM or local animation)
+		A("CanAnimateActor", [](C& c) { c.Return(CanAnimate(c.SelfActor())); });
 
 		// --- the state hooks DoM's own loops called (now the main ticker's) ---
 		A("OnBehaviourUpdate", [](C& c) { if (auto* a = Self(c)) { UpdateState(a, Ensure(a)); } });
@@ -188,7 +184,7 @@ namespace CoD::ActorAlias
 			if (auto* a = Self(c)) {
 				Pap(a, "SetAlpha", 1.0f, false);
 				if (a->IsInCombat()) {
-					a->StopAlarmOnActor();
+					Forms::StopCombatAlarm(a);
 					a->StopCombat();
 				}
 			}
@@ -225,10 +221,11 @@ namespace CoD::ActorAlias
 		});
 
 		// --- the plain idles (A 7838-9011) ---
-		A("Anim_IdleByString", [](C& c) { if (auto* a = Self(c); a && !Registry::In(a, "DOMIdleNotAllowed")) { Anim(a, c.Arg<std::string>(0)); } });
-		A("Anim_LocalByString", [](C& c) { if (auto* a = Self(c); a && a->Is3DLoaded()) { Calm(a); Anim(a, c.Arg<std::string>(0)); } });
+		A("Anim_IdleByString", [](C& c) { if (auto* a = Self(c); a && CanIdle(a)) { Anim(a, c.Arg<std::string>(0)); } });  // A 7864
+		A("Anim_LocalByString", [](C& c) { AnimLocal(Self(c), c.Arg<std::string>(0)); });  // A 7838
 		A("Anim_ForcedByString", [](C& c) { if (auto* a = Self(c)) { Anim(a, c.Arg<std::string>(0)); } });
-		A("Anim_PoseByString", [](C& c) { if (auto* a = Self(c); a && a->Is3DLoaded() && !Animator::Busy(a)) { Calm(a); Anim(a, c.Arg<std::string>(0)); } });
+		// A 7855: canAnimate && canAnimateLocal (behaviour_is_busy has no counterpart here)
+		A("Anim_PoseByString", [](C& c) { if (auto* a = Self(c); a && CanAnimate(a)) { Calm(a); Anim(a, c.Arg<std::string>(0)); } });
 		A("Anim_EndReset", [](C& c) { if (auto* a = Self(c)) { ResetPose(a); } });
 		A("Anim_IdleStop", [](C& c) { if (auto* m = MindOf(Self(c))) { m->aa_PlayIdle("IdleStop_Loose"); } });
 		A("Anim_Cower", [](C& c) { if (auto* m = MindOf(Self(c))) { m->aa_Anim_Cower(); } });
@@ -239,14 +236,15 @@ namespace CoD::ActorAlias
 		A("Anim_WarmArms", [](C& c) { auto* m = MindOf(Self(c)); c.Return(m && m->aa_Anim_WarmArms()); });
 		A("Anim_AggressiveGesture", [](C& c) { if (auto* m = MindOf(Self(c))) { m->aa_Anim_AggressiveGesture(); } });
 		A("Anim_WipeBrow", [](C& c) { if (auto* m = MindOf(Self(c)); m && m->aa_canIdle()) { m->aa_PlayIdle("IdleWipeBrow"); } });
-		A("Anim_OnFour", [](C& c) { if (auto* a = Self(c); a && !Registry::In(a, "DOMIdleNotAllowed")) { Anim(a, "DOMWalkOnFour"); } });
+		A("Anim_OnFour", [](C& c) { if (auto* a = Self(c); a && CanIdle(a)) { Anim(a, "DOMWalkOnFour"); } });  // A 8337
 		A("Anim_Attack", [](C& c) { if (auto* a = Self(c); a && CanMove(a)) { Anim(a, "attackStart"); } });
 		A("Anim_BleedOutStart", [](C& c) { if (auto* a = Self(c); a && a->Is3DLoaded()) { Calm(a); Anim(a, "BleedOutStart"); } });
 		A("Anim_BleedOutStop", [](C& c) { if (auto* m = MindOf(Self(c))) { Calm(m->akRef); m->aa_PlayIdle("BleedOutStop"); } });
 		A("Anim_Brand", [](C& c) { if (auto* a = Self(c); a && c.Arg<RE::Actor*>(0)) { Animator::Play(a, c.Arg<RE::Actor*>(0), "DOMBranding", false); } });
 		A("Anim_VictimTieUpEnter", [](C& c) { if (auto* a = Self(c)) { Anim(a, "DOMTieUpEnter"); } });
-		A("Anim_VictimTieUpExit", [](C& c) { if (auto* a = Self(c); a && !Registry::In(a, "DOMIdleNotAllowed")) { Anim(a, "DOMTieUpExit"); } });
-		A("Anim_AggressorTyingUp", [](C& c) { if (auto* a = Self(c)) { Anim(a, PoseFor(a, "DOMIdleTieUp", "DOMIdleTieUp", "IdleLockpick", "IdleLockpick")); } });
+		A("Anim_VictimTieUpExit", [](C& c) { if (auto* a = Self(c); a && CanIdle(a)) { Anim(a, "DOMTieUpExit"); } });  // A 8672
+		// A 8688 (the canIdle test was lost in the port)
+		A("Anim_AggressorTyingUp", [](C& c) { if (auto* a = Self(c); a && CanIdle(a)) { Anim(a, PoseFor(a, "DOMIdleTieUp", "DOMIdleTieUp", "IdleLockpick", "IdleLockpick")); } });
 		A("Anim_AggressorByString", [](C& c) {
 			if (auto* abuser = c.Arg<RE::Actor*>(0); abuser && (!abuser->IsPlayerRef() || Toggle("DoAnimPlayerTieup"))) {
 				Calm(abuser);
@@ -393,7 +391,12 @@ namespace CoD::ActorAlias
 		});
 		I("PlayIdleReset", [](C& c) { if (auto* a = c.Arg<RE::Actor*>(0)) { IsCaptive(a) ? ResetPose(a) : Anim(a, "IdleForceDefaultState"); } });
 		I("CheckActorForAnimation", [](C& c) { if (auto* a = c.Arg<RE::Actor*>(0)) { Calm(a); } });
-		I("CanAnimateActor", [](C& c) { auto* a = c.Arg<RE::Actor*>(0); c.Return(a && a->Is3DLoaded() && !ActorAlias::SceneBusy(a)); });
+		// I 2379: a slave answers with her alias' CanAnimateActor (the shared CanAnimate, mount included); anyone else is
+		// only refused in a scene (DoM read its DOMAnimatingFaction alone; SexLab / OStim and no 3D refuse too here)
+		I("CanAnimateActor", [](C& c) {
+			auto* a = c.Arg<RE::Actor*>(0);
+			c.Return(a && (IsCaptive(a) ? CanAnimate(a) : a->Is3DLoaded() && !SceneBusy(a)));
+		});
 		I("HudNotification", [](C& c) { CoD::Notify(c.Arg<std::string>(0)); });
 		I("SendNotificationOrder", [](C& c) {
 			auto* m = MindOf(c.Arg<RE::Actor*>(0));

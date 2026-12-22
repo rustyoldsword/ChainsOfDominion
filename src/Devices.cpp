@@ -87,6 +87,9 @@ namespace CoD::Devices
 				*zad_DeviousCuffsFront{}, *zad_DeviousYoke{}, *zad_BoundCombatDisableKick{}, *zad_DeviousPlugVaginal{}, *zad_DeviousPlugAnal{},
 				*zad_DeviousBlindfold{}, *zad_DeviousAnkleShackles{}, *zad_DeviousLegCuffs{}, *zad_DeviousHobbleSkirt{}, *zad_EffectForcedWalk{},
 				*zad_Property_Humiliating{}, *zad_DeviousGag{}, *dse_PlugAnal{};
+			// what Devious Devices itself counts as "arms not free" (DD to OAR's "Arms free" preset, 18.12) beyond the
+			// keywords above, and its heavy bondage umbrella
+			RE::BGSKeyword *zad_DeviousYokeBB{}, *zad_DeviousElbowTie{}, *zad_DeviousPonyGear{}, *zad_DeviousHeavyBondage{};
 			// Paradise Halls (P 272-275); PAHCore.Pah_Dwarven_Device is a property of PAH's own quest (read when PAH is there)
 			RE::BGSKeyword *PAHCountsAsNaked{}, *PAHRestraint{}, *PAHRestraintLeash{}, *PAHPainGiver{}, *Pah_Dwarven_Device{};
 		};
@@ -245,6 +248,21 @@ namespace CoD::Devices
 		{
 			return w.Any({ k.zbfWornElbows, k.zad_DeviousArmbinderElbow, k.zad_DeviousArmbinder, k.DOMWornArmbinder }) || w.Wears(Own<RE::TESForm>("DOMWristArmbinder"));
 		}
+		// Arms bound: every worn device that holds the arms, of every mod this file knows (CoD, 18.12). It replaces
+		// DoM's has_arms_device list (A 4706), which missed DD front cuffs, elbow tie and breast yoke, ZaZ / HSH / SBC
+		// wrist cuffs and the Leash hand chain (her hands were still "free"), and counted two items that bind nothing:
+		// zad_DeviousSuit (a catsuit) and zad_BoundCombatDisableKick (a kick flag). DD's decorative arm cuffs
+		// (zad_DeviousArmCuffs) do not bind either. Readers: the DOMHasArmsDevice flag (the wardrobe, ExitCuffed, our
+		// OAR modesty set) and the animation gate (Animations::Allowed: no idle that needs the hands).
+		bool ArmsBoundW(const Worn& w)
+		{
+			return w.Any({ k.zad_DeviousHeavyBondage, k.zad_DeviousArmbinder, k.zad_DeviousArmbinderElbow, k.zad_DeviousYoke, k.zad_DeviousYokeBB,
+					   k.zad_DeviousElbowTie, k.zad_DeviousCuffsFront, k.zad_DeviousStraitJacket, k.zad_DeviousPetSuit, k.zad_DeviousPonyGear,
+					   k.zbfWornWrist, k.zbfWornYoke, k.zbfWornElbows, k.PHHSHWornWrist, k.PHHSHWornYoke, k.sbcWornWrist, k.DOMWornWrist, k.DOMWornYoke,
+					   k.DOMWornArmbinder, k.DOMWornCuffsFront, k.DOMWornCuffsCrossed, k.DOMWornCuffsBack, k.DOMWornCuffsBoxtied }) ||
+			       (z.pahQuest && w.Has(k.Pah_Dwarven_Device)) || w.Wears(Own<RE::TESForm>("DOMYokeWood")) ||
+			       w.Wears(Own<RE::TESForm>("DOMWristArmbinder")) || std::ranges::any_of(w.items, [](auto* a) { return IsOwnWrist(a); });
+		}
 		bool WornCollarW(const Worn& w) { return w.Any({ k.zad_DeviousCollar, k.PAHRestraint, k.zbfWornCollar, k.sbcWornCollar, k.DOMWornCollar }); }  // Z 1111
 		bool WornMagicLeashW(const Worn& w)  // Z 1068
 		{
@@ -286,45 +304,21 @@ namespace CoD::Devices
 			return std::ranges::any_of(kCuffFlags, [a_actor](const char* f) { return In(a_actor, f); });
 		}
 
-		bool Captive(RE::Actor* a_actor) { return a_actor && Registry::IsCaptive(a_actor); }
+		// a DoM actor: a captive or a recruited slaver. DoM's restraint, cuff, gag, blindfold and plug orders reach a slaver
+		// slot through DOMCore.GetActor (K 7763 DOMTiedUpByIndex -> akActor.EnterTieUp, K 8267 DOMDoJail, the cuff menus);
+		// the slaver's release takes them off again (Captivity::TakeOffRestraints, RestSlavers.cpp)
+		bool Captive(RE::Actor* a_actor) { return a_actor && (Registry::IsCaptive(a_actor) || Registry::IsSlaver(a_actor)); }
 		bool Fleeing(RE::Actor* a_actor) { return Registry::In(a_actor, "DOMActionFleeing"); }  // DOM_Core.IsFleeing
 
-		bool CanMove(RE::Actor* a_actor)  // DOM_Actor.canMove: false in every held state
-		{
-			if (!ActorAlias::CanMove(a_actor)) {  // A 170-205: also not in a scene, passed out or asleep (16.12)
-				return false;
-			}
-			const auto* person = Registry::Find(a_actor);
-			if (!person) {
-				return true;
-			}
-			using B = Registry::Behaviour;
-			switch (person->behaviour) {
-			case B::Tied:
-			case B::Chained:
-			case B::Restrained:
-			case B::Fleeing:
-			case B::Bagged:
-			case B::Caged:
-			case B::Pose:
-				return false;
-			default:
-				return true;
-			}
-		}
+		// DOM_Actor.canMove A 170-205: the one shared getter (R7, 19.12). This copy also refused a posing slave, which DoM
+		// does not: its pose behaviour sets canMove = true (A 19588)
+		bool CanMove(RE::Actor* a_actor) { return ActorAlias::CanMove(a_actor); }
 
-		void Anim(RE::Actor* a_actor, std::string_view a_event)  // Debug.SendAnimationEvent (the amputee veto applies)
-		{
-			if (a_actor && Animations::Allowed(a_actor, a_event) && Captivity::AnimationAllowed(a_actor, a_event)) {
-				a_actor->NotifyAnimationGraph(RE::BSFixedString(a_event));
-			}
-		}
+		void Anim(RE::Actor* a_actor, std::string_view a_event) { Animations::Send(a_actor, a_event); }  // Debug.SendAnimationEvent (R7)
 
 		void OffsetStop(RE::Actor* a_actor)  // akRef.PlayIdle(DOM01.OffsetStop) (A 8636)
 		{
-			if (auto* idle = Forms::PropAs<RE::TESIdleForm>("DOM_Core", "OffsetStop"); idle && a_actor && Animations::Allowed(a_actor, "OffsetStop")) {
-				Vm::CallNative(a_actor, "PlayIdle", Vm::Callback{}, idle);
-			}
+			Animations::PlayIdle(a_actor, Forms::PropAs<RE::TESIdleForm>("DOM_Core", "OffsetStop"), "OffsetStop");
 		}
 
 		std::string Name(RE::Actor* a_actor) { return a_actor ? a_actor->GetDisplayFullName() : std::string("None"); }
@@ -374,10 +368,12 @@ namespace CoD::Devices
 			if (!a_actor || !object) {
 				return;
 			}
-			UnequipTight(a_actor, object);
+			// DoM unequipped (tight) and then removed. Deviation (R6): never both in one frame - every copy leaving is
+			// RemoveItem alone (it takes the worn one off itself); one copy of several is unequipped now and removed on a
+			// later frame, so the worn copy does not stay on (Gear::TakeAway)
 			const auto n = Count(a_actor, object);
 			if (n > 0) {
-				a_actor->RemoveItem(object, a_all ? n : 1, a_to ? RE::ITEM_REMOVE_REASON::kStoreInContainer : RE::ITEM_REMOVE_REASON::kRemove, nullptr, a_to);
+				TakeAway(a_actor, object, a_all ? n : 1, a_to ? Away::kStore : Away::kDelete, a_to, true, true);
 			}
 		}
 
@@ -502,11 +498,18 @@ namespace CoD::Devices
 	bool WornPahRestraint(RE::Actor* a) { return Worn(a).Has(k.PAHRestraint); }                        // P 415
 	bool WornPahLeash(RE::Actor* a) { return Worn(a).Has(k.PAHRestraintLeash); }                       // P 425
 	bool IsPahRestraint(RE::TESForm* f) { return PahKwRestraint(f); }
-	bool WornArmsDevice(RE::Actor* a)  // A 4706
+	bool WornArmsDevice(RE::Actor* a) { return ArmsBoundW(Worn(a)); }  // A 4706, DoM's list fixed (ArmsBoundW)
+	bool ArmsBound(RE::Actor* a) { return a && (IsCuffed(a) || ArmsBoundW(Worn(a))); }
+	void RefreshArms(RE::Actor* a_actor)
 	{
-		const Worn w(a);
-		return (z.pahQuest && w.Has(k.Pah_Dwarven_Device)) || w.Has(k.zad_BoundCombatDisableKick) || WornArmbinderW(w) || WornYokeW(w) ||
-		       w.Has(k.zad_DeviousStraitJacket) || w.Has(k.zad_DeviousPetSuit) || w.Has(k.zad_DeviousSuit);
+		if (!Captive(a_actor)) {
+			return;
+		}
+		const bool bound = ArmsBoundW(Worn(a_actor));
+		if (bound != In(a_actor, "DOMHasArmsDevice")) {
+			SetFlag(a_actor, "DOMHasArmsDevice", bound);
+			logger::info("devices: {} {:08X} arms {}", Name(a_actor), a_actor->GetFormID(), bound ? "bound by a device" : "free of devices");
+		}
 	}
 
 	bool HasMouthGag(RE::Actor* a) { return In(a, "DOMHasMouthGag") || WornMouthGag(a); }  // Z 1029
@@ -1237,9 +1240,7 @@ namespace CoD::Devices
 			return;
 		}
 		const Worn w(a_actor);
-		const bool armsDevice = (z.pahQuest && w.Has(k.Pah_Dwarven_Device)) || w.Has(k.zad_BoundCombatDisableKick) || WornArmbinderW(w) || WornYokeW(w) ||
-		                        w.Has(k.zad_DeviousStraitJacket) || w.Has(k.zad_DeviousPetSuit) || w.Has(k.zad_DeviousSuit);
-		SetFlag(a_actor, "DOMHasArmsDevice", armsDevice);
+		SetFlag(a_actor, "DOMHasArmsDevice", ArmsBoundW(w));
 		// CheckAndRegisterKink (21 / 17 / 16 / 20 / 19 / 18) is not ported: kinks belong to the mind's later blocks
 		for (const bool vaginal : { true, false }) {
 			const bool worn = vaginal ? WornPlugVaginalW(w) : WornPlugAnalW(w);
@@ -1466,6 +1467,10 @@ namespace CoD::Devices
 			k.zad_EffectForcedWalk = KeywordNamed("zad_EffectForcedWalk");
 			k.zad_Property_Humiliating = KeywordNamed("zad_Property_Humiliating");
 			k.zad_DeviousGag = KeywordNamed("zad_DeviousGag");
+			k.zad_DeviousYokeBB = KeywordNamed("zad_DeviousYokeBB");
+			k.zad_DeviousElbowTie = KeywordNamed("zad_DeviousElbowTie");
+			k.zad_DeviousPonyGear = KeywordNamed("zad_DeviousPonyGear");
+			k.zad_DeviousHeavyBondage = KeywordNamed("zad_DeviousHeavyBondage");
 			k.dse_PlugAnal = FromFile<RE::BGSKeyword>(0x00082F, "dse-buttplug.esp");  // D 82
 			// DOM_PAH (P 272-275)
 			k.PAHCountsAsNaked = KeywordNamed("PAHCountsAsNaked");
@@ -1561,6 +1566,8 @@ namespace CoD::Devices
 		z.hshQuest = FromFile<RE::TESQuest>(0x008402, "PAH_HomeSweetHome.esp");
 		z.pahQuest = FromFile<RE::TESQuest>(0x01FAEF, "paradise_halls.esm");
 		g_hasGSPoses = Loaded("_GSPoses.esp");
+		logger::info("devices: GSPoses {} - pose lists {}", g_hasGSPoses ? "loaded" : "not loaded",
+			g_hasGSPoses ? "choose their GS poses first" : "skip their GS entries");
 		const int added = ApplyKeywordAdditions();
 		int ownMissing = 0;
 		for (const char* p : { "DOMWornGag", "DOMWornBlindfold", "DOMWornWrist", "DOMWornCollar", "DOMHasMouthGag", "DOMHasBlindfold", "DOMHasCuffsBack",
@@ -1991,7 +1998,9 @@ namespace CoD::Devices
 					}
 				});
 			}
-			Shim::On("DOM_Actor", "get:is_bounded", [self](C& c) { if (auto* a = self(c)) { c.Return(WornRestraints(a)); } });  // A 4792
+			// A 4571 getter (restrained, cuffed, an arm device, or the cached wornRestraints of A 4792): this read the cached
+			// part only, so a tied or DD-armbinder slave was "not bounded" to DoM's scripts (19.12)
+			Shim::On("DOM_Actor", "get:is_bounded", [self](C& c) { if (auto* a = self(c)) { c.Return(ActorAlias::IsBounded(a)); } });
 			Shim::On("DOM_Actor", "set:is_bounded", [](C&) {});  // a cached value in DoM; computed here
 		}
 	}

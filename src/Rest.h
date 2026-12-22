@@ -19,6 +19,7 @@ namespace CoD::Rest
 	void Save(SKSE::SerializationInterface* a_serde);  // records 'REST' v1 and 'RHSH' v1 (the HSH home cells)
 	void Load(SKSE::SerializationInterface* a_serde, std::uint32_t a_version, std::uint32_t a_length);
 	void LoadHome(SKSE::SerializationInterface* a_serde, std::uint32_t a_version, std::uint32_t a_length);  // 'RHSH'
+	void ForgetHome(RE::Actor* a_actor);  // DOM_Actor.ClearValues (A 1057): her hsh_home_cell is None again
 	void Revert();
 
 	// a step DoM ran after Utility.Wait(a_seconds), for any actor (ActorAlias::Later only serves captives). Runs from
@@ -97,12 +98,15 @@ namespace CoD::Slavers
 {
 	[[nodiscard]] bool       IsSlaver(RE::Actor* a_actor);
 	RE::Actor*               Recruit(RE::Actor* a_actor);  // SM 199: nullptr = refused
-	bool                     Add(RE::Actor* a_actor);      // SM 280 AddActor
-	void                     Release(RE::Actor* a_actor);  // SM 337 ReleaseActor
+	bool                     Add(RE::Actor* a_actor);      // SM 329 AddActor
+	// SM 401 ReleaseActor / 414 ReleaseAlias (keys "Dismiss slaver", death, DOM_Core.ReleaseAlias): DoClear -> the mind's
+	// and the alias' BeforeClear, the slot cleared
+	void                     Release(RE::Actor* a_actor);
+	// A 1296 ReleaseOrDelete on a slaver slot (DOMThugRelease): the mind's SetMoodReleased first, then Release
+	void                     Dismiss(RE::Actor* a_actor);
 	[[nodiscard]] std::vector<RE::Actor*> All();
-	// the DOM_Actor orders of the thug dialogue a slaver alias receives (DOMThugOrderFollow / Wait / Release):
-	// "follow", "wait", "sandbox", "release". False = the actor is no slaver (the caller serves it as a captive).
-	bool Order(RE::Actor* a_actor, std::string_view a_order);
+	// the DOM_Actor script of its slaver alias (SM 199 GetActor), None for an actor that is no slaver
+	[[nodiscard]] RE::BSTSmartPointer<RE::BSScript::Object> Script(RE::Actor* a_actor);
 }
 
 // DOM_MessageWidget: DoM's message widget, as HUD lines at the notification levels of the settings.

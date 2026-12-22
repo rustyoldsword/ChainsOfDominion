@@ -1,21 +1,42 @@
 #include "ActorInternal.h"
 #include "RestInternal.h"
 
+#include "Api.h"
 #include "Capture.h"
 #include "Captivity.h"
+#include "CoreFamily.h"
+#include "CoreLib.h"
+#include "CorePlayer.h"
+#include "Diary.h"
 #include "Forms.h"
+#include "Mind.h"
 #include "Pah.h"
 #include "Personality.h"
 #include "Settings.h"
 #include "Util.h"
 #include "Vm.h"
 
-// DOM_SlaverManager (SM <line>): the roster of recruited slavers ("thugs") in the slaver aliases of DOM01
+// DOM_SlaverManager 8.5.6f (SM <line>): the roster of recruited slavers ("thugs") in the slaver aliases of DOM01
 // (DOM_SlaverManager.actorAliases / targetAliases). The roster is read from the aliases themselves (the game saves
-// who is in them), nothing is kept on the side. Recruiting keeps the same NPC (this port never clones). A recruited
-// slaver follows the player through the slaver alias's own package (DOMActionFollowing 1, the target alias on the
-// player). What a slaver does beyond that - the DOM_Actor orders of the thug dialogue (wait, guard, camp, punish, sex
-// training), its mind - is not ported: those DOM_Actor natives serve captives only (PORT-NOTES-rest.md).
+// who is in them). Recruiting keeps the same NPC (this port never clones; CloneOrNot's clean steps run on the
+// original). DoM's DOM_Faction ranks go through the registry like the rest of the port (Registry.h: only the factions
+// the engine reads are mirrored into the game).
+// A slaver slot carries the same DOM_Actor and DOM_Mind scripts as a slave slot, and DoM runs the same machinery on
+// it, gated by mind.is_slave / is_slaver where it differs. So does the port: a recruited slaver is a DoM actor
+// (Registry::kSlaver, its slot and target alias on the registry person) with
+//  - a mind (Mind::OnRecruited = DOM_Mind.AfterAssign(isSlave = false), SM 390): personality, moods, friendship,
+//    should_fight_for_player (DOMThugOrderFight / NotFight), saved in 'MIND' as every mind;
+//  - an alias state and the behaviour setter (ActorAlias::IsDomActor, Captivity::SetBehaviour): follow / wait /
+//    wait and keep busy (DOMThugOrderFollow / Wait, the group orders), guard (DOMThugOrderGuard), camp and travel
+//    (DOMThugSetCamp, DOMThugGotoCamp*, SetTravelMode; with Home Sweet Home NG: guarding its camp and escorting the
+//    trainees into it, A 6198-6233 in ActorBehaviours.cpp), punishing its trainees (DOMThugSlavePunish), sex-training them
+//    (DOMThugSlaveSex), and the trainer functions (load / list / gather / secure / restrain / unload trainees);
+//  - the exits: dismissal (DOMThugRelease -> A 1296 ReleaseOrDelete), SM 401 ReleaseActor (keys, DOM_Core), death
+//    (A 1892), a slot emptied by anything else (TickSlavers), a slaver an older build recruited (OnGameSlavers adopts
+//    it with newActor = false).
+// What DoM gives a slave only stays off for a slaver through DoM's own gates: escape and calls for help (M 7192
+// ChanceRunAway: !is_slave), slave training moods (is_slave branches of DOM_Mind), the slave topics (A 1694), clothes
+// and slave-only panel actions (Captivity / Clothes keep Registry::IsCaptive).
 // Also here: the fragment scripts with natives of DOMFarmhands.esp (the Creation Club farm), SBCDOMEnslave
 // (DOMSBC.esp), the recruit perk.
 namespace CoD::Rest::Detail
@@ -55,7 +76,7 @@ namespace CoD::Rest::Detail
 			return r;
 		}
 
-		int SlotOf(RE::Actor* a_actor)  // SM 145 GetAliasIndex
+		int SlotOf(RE::Actor* a_actor)  // SM 167 GetAliasIndex
 		{
 			const auto& r = Slots();
 			for (std::size_t i = 0; a_actor && i < r.slots.size(); ++i) {
@@ -83,117 +104,387 @@ namespace CoD::Rest::Detail
 		RE::TESFaction* Fac(std::string_view a_editorID) { return Forms::Get<RE::TESFaction>(a_editorID); }
 		RE::TESFaction* ManagerFac(std::string_view a_property) { return Forms::PropAs<RE::TESFaction>(kManager, a_property); }
 
-		void MakePlayerFriend(RE::Actor* a_actor)  // SM 190 MakeActorPlayerFriend
+		// a vanilla / other mod's faction: written on the actor itself (AddToFaction: rank 0, kept if already a member)
+		void AddRaw(RE::Actor* a_actor, RE::TESFaction* a_faction)
+		{
+			if (a_faction && !Forms::InFaction(a_actor, a_faction)) {
+				Forms::SetFaction(a_actor, a_faction, 0);
+			}
+		}
+		void RemoveRaw(RE::Actor* a_actor, RE::TESFaction* a_faction)
+		{
+			if (a_faction) {
+				Forms::RemoveFaction(a_actor, a_faction);
+			}
+		}
+		// a DoM faction: through the registry (AddToFaction: rank 0, kept if already a member)
+		void AddDom(RE::Actor* a_actor, RE::TESFaction* a_faction)
+		{
+			if (a_faction && !Registry::In(a_actor, a_faction)) {
+				Registry::SetRank(a_actor, a_faction, 0);
+			}
+		}
+
+		// the own-base test of a capture (Captivity::Enslave, CAPTIVITY-SYSTEM 2.2): a spawn's temporary base or a unique
+		// NPC; a base shared with other NPCs is never written to (Actor.SetRelationshipRank writes the two BASES)
+		bool OwnBase(RE::Actor* a_actor)
+		{
+			auto* base = a_actor ? a_actor->GetActorBase() : nullptr;
+			return base && (base->IsDynamicForm() || base->IsUnique());
+		}
+
+		void MakePlayerFriend(RE::Actor* a_actor)  // SM 244 MakeActorPlayerFriend
 		{
 			auto* player = Player();
 			if (!a_actor || !player) {
 				return;
 			}
-			if (RelationshipRank(a_actor, player) < 0) {
+			// Deviation: on a shared base the relationship is not written (owner rule, as Mind::SetRelationshipRankPlayer):
+			// SM 245 would make every NPC of that base the player's acquaintance
+			if (OwnBase(a_actor) && RelationshipRank(a_actor, player) < 0) {  // SM 245
 				RE::Actor* p = player;
 				Pap(a_actor, "SetRelationshipRank", std::move(p), std::int32_t{ 0 });
 			}
-			Pap(a_actor, "IgnoreFriendlyHits", true);
-			for (auto* f : { ManagerFac("DOMActorFaction"), ManagerFac("DunPlayerAllyFaction") }) {
-				if (f) {
-					Forms::SetFaction(a_actor, f, 0);
-				}
-			}
+			Pap(a_actor, "IgnoreFriendlyHits", true);            // SM 248
+			AddDom(a_actor, ManagerFac("DOMActorFaction"));      // SM 249
+			AddRaw(a_actor, ManagerFac("DunPlayerAllyFaction"));  // SM 250
+			Pah::SetCanNotBeCaptured(a_actor);                   // SM 253
 		}
 
-		bool Refused(RE::Actor* a_actor)  // SM 201-239: who cannot be recruited
+		bool Refused(RE::Actor* a_actor)  // SM 259-293: who cannot be recruited
 		{
 			auto* being = ManagerFac("DOMBeingCaptured");
-			if (!a_actor || (being && Forms::FactionRank(a_actor, being).value_or(-1) == 1)) {
+			if (!a_actor || Registry::Rank(a_actor, being) == 1) {  // SM 259: already being captured
 				return true;
 			}
-			const auto in = [a_actor](RE::TESFaction* f) { return f && Forms::InFaction(a_actor, f); };
+			const auto dom = [a_actor](RE::TESFaction* f) { return f && Registry::In(a_actor, f); };
+			const auto raw = [a_actor](RE::TESFaction* f) { return f && Forms::InFaction(a_actor, f); };
 			auto*      current = ManagerFac("CurrentFollowerFaction");
-			const bool refused = in(ManagerFac("DOMActorExcludedFaction")) || in(Forms::PropAs<RE::TESFaction>("DOM_Core", "DOMActorInTransfer")) ||
-			                     in(ManagerFac("PlayerFollowerFaction")) || (current && Forms::FactionRank(a_actor, current).value_or(-1) >= 0) ||
-			                     in(ManagerFac("DOMActorFaction")) || Pah::IsPlayerSlave(a_actor) || in(Forms::PropAs<RE::TESFaction>("DOM_Core", "HshHouseSlaveFaction")) ||
-			                     in(Forms::PropAs<RE::TESFaction>("DOM_Core", "AygasSlaveTypeFaction"));
+			const bool refused = dom(ManagerFac("DOMActorExcludedFaction")) || dom(Forms::PropAs<RE::TESFaction>("DOM_Core", "DOMActorInTransfer")) ||  // SM 262 / 266
+			                     raw(ManagerFac("PlayerFollowerFaction")) || (current && Forms::FactionRank(a_actor, current).value_or(-1) >= 0) ||    // SM 270 / 274
+			                     dom(ManagerFac("DOMActorFaction")) || Pah::IsPlayerSlave(a_actor) ||                                                  // SM 278 / 282
+			                     CoreLib::IsHshHouseSlave(a_actor) ||                                                                                  // SM 286
+			                     raw(Forms::PropAs<RE::TESFaction>("DOM_Core", "AygasSlaveTypeFaction"));                                              // SM 290
+			// DoM bug in the port, fixed for SM 286: DOM_Core.HshHouseSlaveFaction is a Hidden property DoM fills at run time
+			// from PAH_HomeSweetHome.esp (C 1485); the plugin's property table has no value for it, so the test was never
+			// true and an HSH house slave could be recruited. (SM 290 AygasSlaveTypeFaction has the same flaw - not HSH.)
 			if (refused && being) {
-				Forms::RemoveFaction(a_actor, being);
+				Registry::Remove(a_actor, being);
 			}
 			return refused;
 		}
 
-		bool AddSlaver(RE::Actor* a_actor)  // SM 280 AddActor
+		// SM 490 UpdateActorArray: the index factions of every slaver (DOMActorIndexFaction = place in the roster,
+		// DOMAliasIndexFaction = its slot) and DoM's debug line
+		void UpdateActorArray(RE::Actor* a_leaving = nullptr)
 		{
-			if (!a_actor || a_actor->IsChild()) {
+			const auto& r = Slots();
+			int         counter = 0;
+			for (std::size_t i = 0; i < r.slots.size(); ++i) {
+				auto* alias = AliasById(r.quest, r.slots[i]);
+				if (auto* a = alias ? alias->GetActorReference() : nullptr; a && a != a_leaving) {
+					Registry::SetRank(a, "DOMActorIndexFaction", counter);              // SM 530
+					Registry::SetRank(a, "DOMAliasIndexFaction", static_cast<int>(i));  // SM 531
+					++counter;
+				}
+			}
+			if (Settings::Bool("DebugMode")) {  // SM 562 HudNotification (debug mode only, SM 613)
+				CoD::Notify(std::format("Diary Of Mine - Active slavers: {}/{}", counter, r.slots.size()));
+			}
+		}
+
+		// DOM_Actor.SetCrimeFaction (A 9397), from AfterAssign (A 671): the crime faction is taken and remembered on the
+		// sheet (DoM's origCrimeFaction; 0 = the DOMPlayerEnemyFaction placeholder, A 9403), as Captivity::Enslave does
+		void SetCrimeFaction(RE::Actor* a_actor)
+		{
+			auto* placeholder = Forms::Get<RE::TESFaction>("DOMPlayerEnemyFaction");
+			auto* crime = a_actor->GetCrimeFaction();
+			auto& person = Registry::Ensure(a_actor);
+			if (!crime || crime == placeholder) {  // A 9402-9405
+				person.crimeFaction = 0;
+				Registry::Remove(a_actor, "DOMNoCleanCrimeFaction");
+			} else {  // A 9406-9408
+				person.crimeFaction = crime->GetFormID();
+				Registry::SetRank(a_actor, "DOMNoCleanCrimeFaction", 1);
+				Forms::RemoveFaction(a_actor, crime);
+			}
+			AddRaw(a_actor, ManagerFac("DunPlayerAllyFaction"));  // A 9410
+			RE::TESFaction* none = nullptr;
+			Pap(a_actor, "SetCrimeFaction", std::move(none));  // A 9411
+		}
+
+		// DOM_Actor.AfterAssign(isSlave = false, newActor, playerOwned = true) (A 596), the steps a slaver gets: SetProperties
+		// (A 901-984), the PAH / transfer factions out (A 664-665), SetCrimeFaction (A 671), not a teammate, combat
+		// stopped, no package override (A 673-676).
+		// The mind's part (SM 390 DOM_Mind.AfterAssign) is Mind::OnRecruited, in Adopt below.
+		// Deviation: SetFactionOwner(PlayerFaction), the ZaZ gag-talk faction, DOMPAH.CleanFactions / ClearFactions and
+		// the NoModesty keyword are not done - the captive path (Captivity::Enslave) does not do them either.
+		void AfterAssign(RE::Actor* a_actor)
+		{
+			Pap(a_actor, "IgnoreFriendlyHits", true);        // A 913
+			Pap(a_actor, "SetNotShowOnStealthMeter", true);  // A 915
+			AddRaw(a_actor, ManagerFac("DunPlayerAllyFaction"));  // A 916
+			for (const char* name : { "MarriageExcludedFaction", "PlayerFollowerFaction", "CurrentFollowerFaction", "CurrentHireling", "PotentialFollowerFaction",
+					 "MQ201PartyGuestUnhappy" }) {  // A 917-922
+				RemoveRaw(a_actor, Forms::Get<RE::TESFaction>(name));
+			}
+			Registry::Remove(a_actor, "DOMActorExcludedFaction");   // A 923
+			Registry::Remove(a_actor, "DOMActorExcludedDialogue");  // A 924
+			for (const char* name : { "BardAudienceExcludedFaction", "WINeverFillAliasesFaction" }) {  // A 927-928
+				AddRaw(a_actor, Forms::Get<RE::TESFaction>(name));
+			}
+			Pah::SetCanNotBeCaptured(a_actor);               // A 929
+			AddDom(a_actor, ManagerFac("DOMActorFaction"));  // A 932
+			// A 970-975: a slaver of the player
+			AddDom(a_actor, Forms::Get<RE::TESFaction>("DOMPlayerSlaverFaction"));
+			Registry::Remove(a_actor, "DOMPlayerSlaveFaction");
+			Registry::Remove(a_actor, "DOMNotPlayerSlaveFaction");
+			Registry::Remove(a_actor, "DOMNotPlayerSlaverFaction");
+			Registry::Remove(a_actor, "DOMActorInTransfer");  // A 665
+			RemoveRaw(a_actor, CoreLib::HshKnockedOutFaction());  // A 666-668: Home Sweet Home's knocked-out mark (None without HSH)
+			SetCrimeFaction(a_actor);                         // A 671
+			a_actor->GetActorRuntimeData().boolBits.reset(RE::Actor::BOOL_BITS::kPlayerTeammate);  // A 674 SetPlayerTeammate(false)
+			Forms::StopCombatAlarm(a_actor);                                                        // A 675
+			RE::Actor* actor = a_actor;
+			Vm::CallStatic("ActorUtil", "ClearPackageOverride", Vm::Callback{}, std::move(actor));  // A 676
+		}
+
+		void ClearAliasNow(RE::BGSRefAlias* a_alias)  // ReferenceAlias.Clear
+		{
+			auto* vm = Vm::Get();
+			auto* policy = vm ? vm->GetObjectHandlePolicy() : nullptr;
+			if (a_alias && vm && policy) {
+				RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> none;
+				vm->DispatchMethodCall(policy->GetHandleForObject(RE::BGSRefAlias::VMTYPEID, a_alias), "ReferenceAlias", "Clear", RE::MakeFunctionArguments(), none);
+			}
+		}
+
+		// the DoM actor side of a recruited slaver (SM 383-390): the registry person knows its slot and target alias (the
+		// behaviour setter forces the follow / travel target there, as for a slave slot), the mind (DOM_Mind.AfterAssign
+		// with isSlave = false; SetPersonality's generated part as for a capture) and the alias state. a_newActor: SM 387
+		// newActor - false for a slaver an older build recruited (no "just recruited" start, its sheet is kept).
+		void Adopt(RE::Actor* a_actor, int a_slot, bool a_newActor)
+		{
+			const auto& r = Slots();
+			auto&       person = Registry::Ensure(a_actor);
+			person.flags |= Registry::kSlaver;
+			// the mind writes the relationship to the player (M 1368 / SetRelationshipToPlayer): never on a shared base
+			if (!OwnBase(a_actor)) {
+				person.flags |= Registry::kSharedBase;
+			}
+			person.aliasQuest = r.quest ? r.quest->GetFormID() : 0;
+			person.aliasID = r.slots[static_cast<std::size_t>(a_slot)];
+			person.targetAliasID = static_cast<std::size_t>(a_slot) < r.targets.size() ? r.targets[static_cast<std::size_t>(a_slot)] : -1;
+			ActorAlias::Ensure(a_actor);
+			if (!Mind::Has(a_actor)) {
+				const auto profile = Personality::OnCaptured(a_actor);  // M 1083-1177: traits, base traits, training, virginity, kinks
+				Mind::OnRecruited(a_actor, a_newActor, profile);
+			}
+		}
+
+		// A 1461 SetInitialBehaviour(""): SetBehaviourByFaction (A 1594: the DOMAction* rank it still carries), else a
+		// slaver follows the player (A 1473 behaviour = "follow_player")
+		void InitialBehaviour(RE::Actor* a_actor, bool a_byFaction)
+		{
+			using B = Registry::Behaviour;
+			B behaviour = B::Follow;
+			if (a_byFaction) {
+				const int waiting = Registry::Rank(a_actor, "DOMActionWaiting");
+				if (!Registry::In(a_actor, "DOMActionFollowing") && (waiting == 1 || waiting == 2)) {
+					behaviour = waiting == 1 ? B::Wait : B::Sandbox;
+				}
+			}
+			Captivity::SetBehaviour(a_actor, behaviour, a_byFaction ? "slaver: behaviour from its ranks" : "slaver: follows the player");
+		}
+
+		// SM 441 DoClear -> M 1234 / A 1198 BeforeClear, everything but the slot itself: what every exit of a slaver takes
+		// back (dismissal, SM 401 ReleaseActor, death, a slot emptied by another script). a_dismissed: A 1296
+		// ReleaseOrDelete ran first (the mood it leaves with, the "Released" event, the follower status, the hug).
+		// Only for a slaver that is no captive: an actor captured in the same frame keeps her new slave state (review 19.12).
+		// Returns whether it stays a potential follower (A 1325 / 1332).
+		bool Unassign(RE::Actor* a_actor, bool a_dismissed)
+		{
+			if (!a_actor || !Registry::IsSlaver(a_actor) || Registry::IsCaptive(a_actor)) {
+				return false;
+			}
+			const bool dead = Forms::IsDeadState(a_actor);
+			auto*      m = MindOf(a_actor);
+			// A 1323-1333: a devoted slaver, or one okay with the player, stays a potential follower and hugs the player
+			// (hugWhenFreedToggle) - read before SetMoodReleased changes the mood
+			const bool friendly = a_dismissed && !dead && m && (m->IsDevoted() || m->IsOkayWithPlayer());
+			// SM 421-433: off the PAH slave cart, out of DOM_Core's actor-to-join and the sex join slots; with SM 441
+			// DoClear -> BeforeClear A 1219 UnloadAllTrainees: the slaver's trainees go back to their owner; A 1221
+			// SeparateFromTrainer. SM 440 (DOM_SlaverLoadSlave = 0) is left to ReleaseLinks' ResetActorToJoin: zeroing it
+			// here for any slaver turned "report to your new trainer" off while another trainer was still loading (review
+			// 19.12)
+			ActorAlias::ReleaseLinks(a_actor);
+			if (!dead) {
+				// A 1300 / 1224 behaviour = "do_nothing": the state it was in ends (guard, travel, punishing ... take their
+				// ranks and markers back); A 1298 ExitCuffed and the restraint orders' items (a tied / jailed slaver);
+				// A 1301 CalmActorFast
+				Captivity::SetBehaviour(a_actor, Registry::Behaviour::None, a_dismissed ? "slaver dismissed" : "slaver released");
+				Captivity::TakeOffRestraints(a_actor);
+				ActorAlias::Calm(a_actor);
+			} else {
+				Captivity::EndBehaviourOnDeath(a_actor);  // A 1228 behaviour = "dead": the state's ranks go, nothing starts
+			}
+			if (a_dismissed && !dead) {
+				Diary::NotifyRelease(a_actor);  // A 1313 / 1320 / 1340 DOM04.NotifyRelease (D 1637: a slave's only - nothing for a slaver)
+				Api::OnReleased(a_actor);       // A 1314 / 1322 / 1336 SendExternalEventSSB("Released")
+			}
+			// SM 441 akActor.DoClear (A 1275): mind.BeforeClear (M 1234: DOMHistoryFaction 3 / 4, the AI values back; a
+			// dead slaver's mind is dropped), then DOM_Actor.BeforeClear (A 1198)
+			Mind::OnSlaverReleased(a_actor, a_dismissed);
+			if (Registry::Rank(a_actor, "DOMHistoryFaction") == 3) {
+				Pah::SetHasBeenPlayerSlave(a_actor, 1);  // M 1270 DOMPAH.SetHasBeenPlayerSlaveFaction
+			}
+			Diary::OnReleased(a_actor, dead);  // A 1241 DOM04.CloseDiary
+			// A 1161-1194 ClearFactions (DOMPAH.ClearFactions: not ported, see AfterAssign); the behaviour ranks went with
+			// the behaviour above. DOMShouldHoldWeapons / DOMShouldWearArmor: the port's stand-ins for the mind's
+			// __should_* = true of a slaver (MindCore SetPersonality), not left on a free NPC
+			for (const char* name : { "DOMActorFaction", "DOMPlayerSlaveFaction", "DOMPlayerSlaverFaction", "DOMNotPlayerSlaveFaction", "DOMNotPlayerSlaverFaction",
+					 "DOMSlaveManagerFaction", "DOMActorExcludedFaction", "DOMActorExcludedDialogue", "DOMBeingCaptured", "DOMTobeComfortedFaction", "DOMFailedToFight",
+					 "DOMFailedToPose", "DOMActionWaiting", "DOMActionFollowing", "DOMActionTied", "DOMActionFleeing", "DOMIsNaked", "DOMIsLeashed", "DOMHasArmor",
+					 "DOMHasBodyArmor", "DOMHasShield", "DOMHasWeapon", "DOMHasJewelry", "DOMIdleNotAllowed", "DOMHasRestrains", "DOMShouldHoldWeapons",
+					 "DOMShouldWearArmor" }) {
+				Registry::Remove(a_actor, name);
+			}
+			Pah::ClearCanNotBeCaptured(a_actor);                                           // A 1177
+			RemoveRaw(a_actor, Forms::Get<RE::TESFaction>("BardAudienceExcludedFaction"));  // A 1257
+			if (friendly) {
+				// A 1286 SetPlayerPotentialFollower (A 1325 / 1332)
+				AddRaw(a_actor, Forms::PropAs<RE::TESFaction>("DOM_Core", "DunPlayerAllyFaction"));
+				AddRaw(a_actor, Forms::PropAs<RE::TESFaction>("DOM_Core", "PotentialFollowerFaction"));
+				if (auto* f = Forms::PropAs<RE::TESFaction>("DOM_Core", "CurrentFollowerFaction")) {
+					Forms::SetFaction(a_actor, f, -1);
+				}
+				if (Settings::Bool("HugWhenFreedToggle")) {
+					Rest::Hug(a_actor, Player());  // A 1327 / 1334 Anim_GetPlayerHug, while it is still a DoM actor
+				}
+			}
+			// the DoM actor state goes (A 1198 BeforeClear: friends, rivals, markers, the camp)
+			ActorAlias::Forget(a_actor);
+			if (auto* person = Registry::Find(a_actor)) {
+				person->flags &= ~static_cast<std::uint32_t>(Registry::kSlaver);
+				person->behaviour = Registry::Behaviour::None;
+				person->aliasQuest = 0;
+				person->aliasID = person->targetAliasID = -1;
+			}
+			return friendly;
+		}
+
+		// a slaver whose slot no longer holds it (its alias cleared by something else, an older save): its DoM actor
+		// state goes as SM 441 DoClear would have taken it (Unassign: behaviour, ranks, mind, alias state)
+		void Retire(RE::FormID a_id, const char* a_why)
+		{
+			auto* actor = ActorOf(a_id);
+			if (actor) {
+				Unassign(actor, false);
+			}
+			if (auto* person = Registry::Find(a_id); person && person->Is(Registry::kSlaver)) {  // the form is gone, or a captive now
+				person->flags &= ~static_cast<std::uint32_t>(Registry::kSlaver);
+				if (!person->Is(Registry::kCaptive)) {  // a captive's behaviour and slot are hers: kept
+					person->behaviour = Registry::Behaviour::None;
+					person->aliasQuest = 0;
+					person->aliasID = person->targetAliasID = -1;
+				}
+			}
+			logger::info("slavers: {:08X} is no longer in a slaver slot ({}) - its slaver state is dropped", a_id, a_why);
+		}
+
+		bool AddSlaver(RE::Actor* a_actor)  // SM 329 AddActor
+		{
+			if (!a_actor || a_actor->IsChild()) {  // SM 330
 				return false;
 			}
 			auto* current = ManagerFac("CurrentFollowerFaction");
 			auto* pf = ManagerFac("PlayerFollowerFaction");
-			if ((pf && Forms::InFaction(a_actor, pf)) || (current && Forms::FactionRank(a_actor, current).value_or(-1) >= 0)) {
-				CoD::Notify("You can not recruit a follower");
+			if ((pf && Forms::InFaction(a_actor, pf)) || (current && Forms::FactionRank(a_actor, current).value_or(-1) >= 0)) {  // SM 333
+				if (Settings::Bool("DebugMode")) {  // SM 334 HudNotification: debug mode only (SM 613)
+					CoD::Notify("You can not recruit a follower");
+				}
+				logger::info("slavers: {} {:08X} is a follower and cannot be recruited", a_actor->GetDisplayFullName(), a_actor->GetFormID());
 				return false;
 			}
-			if (SlotOf(a_actor) >= 0) {
-				return false;  // already at your service
+			if (SlotOf(a_actor) >= 0) {  // SM 339-343: already at your service
+				return false;
 			}
 			const auto& r = Slots();
 			int         slot = -1;
-			for (std::size_t i = 0; i < r.slots.size(); ++i) {
+			for (std::size_t i = 0; i < r.slots.size(); ++i) {  // SM 345 GetEmptyAliasIndex
 				if (auto* alias = AliasById(r.quest, r.slots[i]); alias && !alias->GetActorReference()) {
 					slot = static_cast<int>(i);
 					break;
 				}
 			}
-			if (slot < 0 || !r.quest) {
-				CoD::Notify("You have reached your maximum number of slavers");
+			if (slot < 0 || !r.quest) {  // SM 346-348 (a trace only)
+				logger::info("slavers: the maximum number of slavers is reached - {} {:08X} not recruited", a_actor->GetDisplayFullName(), a_actor->GetFormID());
 				return false;
 			}
-			if (Registry::IsCaptive(a_actor)) {  // SM 302: a slave is promoted to slaver - first set free
+			if (Pah::IsPlayerSlave(a_actor)) {  // SM 353-356: a PAH slave is promoted to slaver - PAH lets her go first
+				Pah::ReleaseSlave(a_actor);
+			}
+			if (Registry::IsCaptive(a_actor)) {  // SM 359-363: a DoM slave is promoted to slaver - first set free
 				Captivity::Release(a_actor, "promoted to slaver");
 			}
+			// SM 366-368: dialogue blocked until ready (given back by ResetDialogue at the end, SM 397)
 			Pap(a_actor, "AllowPCDialogue", false);
 			Pap(a_actor, "ClearLookAt");
 			Pap(a_actor, "AllowBleedoutDialogue", false);
-			if (auto* f = ManagerFac("DOMActorFaction")) {
-				Forms::SetFaction(a_actor, f, 1);
+			Pah::ClearCanBeCaptured(a_actor);                              // SM 371
+			Registry::SetRank(a_actor, ManagerFac("DOMActorFaction"), 1);  // SM 372
+			Registry::Remove(a_actor, ManagerFac("DOMBeingCaptured"));     // SM 373
+			if (!Registry::In(a_actor, ManagerFac("DOMActorGender"))) {    // SM 376-378
+				CoreFamily::CheckGender(a_actor);
 			}
-			if (auto* f = ManagerFac("DOMBeingCaptured")) {
-				Forms::RemoveFaction(a_actor, f);
-			}
-			r.quest->ForceRefIntoAlias(static_cast<std::uint32_t>(r.slots[static_cast<std::size_t>(slot)]), a_actor);
-			if (static_cast<std::size_t>(slot) < r.targets.size()) {
+			r.quest->ForceRefIntoAlias(static_cast<std::uint32_t>(r.slots[static_cast<std::size_t>(slot)]), a_actor);  // SM 383
+			if (static_cast<std::size_t>(slot) < r.targets.size()) {  // SM 385 akActor.target
 				r.quest->ForceRefIntoAlias(static_cast<std::uint32_t>(r.targets[static_cast<std::size_t>(slot)]), Player());
 			}
-			// SetInitialBehaviour: a new slaver follows the player (the alias package's follow branch)
-			Registry::SetRank(a_actor, "DOMActionFollowing", 1);
-			if (auto* f = ManagerFac("DOMAliasIndexFaction")) {
-				Forms::SetFaction(a_actor, f, slot);
-			}
-			Personality::Ensure(a_actor);
+			AfterAssign(a_actor);  // SM 387 akActor.AfterAssign(false, newActor, true)
+			// SM 388-390: the slot and the target on the registry person, the mind (DOM_Mind.AfterAssign(false, newActor,
+			// true)). DoM's newActor is AddActor's parameter: Recruit passes true (SM 320), a promoted slave false (K 6317 /
+			// DOMThugSlaveHire); the mind's mood start is the same for both (M 629-638: fine), so a new mind is "new" here.
+			Adopt(a_actor, slot, true);
+			InitialBehaviour(a_actor, false);  // SM 391 SetInitialBehaviour(""): a new slaver follows the player
+			UpdateActorArray();  // SM 393
+			// SM 397 akActor.ResetDialogue() (A 12089-12096): the dialogue blocked above is given back. The port left the
+			// recruited slaver mute for good (audit 18.12 row 2)
+			Pap(a_actor, "ClearLookAt");
+			a_actor->AllowPCDialogue(true);
+			a_actor->AllowBleedoutDialogue(true);
 			logger::info("slavers: {} {:08X} recruited into slaver slot {} (follows the player)", a_actor->GetDisplayFullName(), a_actor->GetFormID(), slot);
 			return true;
 		}
 
-		void ReleaseSlaver(RE::Actor* a_actor)  // SM 337 ReleaseActor / 349 ReleaseAlias
+		// SM 401 ReleaseActor / 414 ReleaseAlias. a_dismissed: through A 1296 ReleaseOrDelete (DOMThugRelease), which first
+		// takes the slaver out of its behaviour, calms it and sets the mood it leaves with (A 1303-1336)
+		void ReleaseSlaver(RE::Actor* a_actor, bool a_dismissed)
 		{
 			const int slot = SlotOf(a_actor);
 			if (slot < 0) {
+				if (a_actor && Registry::IsSlaver(a_actor)) {
+					Retire(a_actor->GetFormID(), "released without a slot");
+				}
 				return;
 			}
 			const auto& r = Slots();
-			if (auto* alias = AliasById(r.quest, r.slots[static_cast<std::size_t>(slot)]); alias) {
-				auto* vm = Vm::Get();
-				auto* policy = vm ? vm->GetObjectHandlePolicy() : nullptr;
-				if (vm && policy) {  // ReferenceAlias.Clear (DoClear)
-					RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> none;
-					vm->DispatchMethodCall(policy->GetHandleForObject(RE::BGSRefAlias::VMTYPEID, alias), "ReferenceAlias", "Clear", RE::MakeFunctionArguments(), none);
-				}
+			const bool  dead = Forms::IsDeadState(a_actor);
+			// a second release inside the async alias-clear window (the slot still shows her, kSlaver is gone), or a
+			// slaver captured in the same frame: only the slot is cleared, nothing of the person is touched (review 19.12)
+			const bool assigned = Registry::IsSlaver(a_actor) && !Registry::IsCaptive(a_actor);
+			const bool friendly = assigned && Unassign(a_actor, a_dismissed);
+			if (static_cast<std::size_t>(slot) < r.targets.size()) {  // A 1236 target.Clear()
+				ClearAliasNow(AliasById(r.quest, r.targets[static_cast<std::size_t>(slot)]));
 			}
-			Registry::Remove(a_actor, "DOMActionFollowing");
-			if (auto* f = ManagerFac("DOMActorFaction")) {
-				Forms::RemoveFaction(a_actor, f);
+			ClearAliasNow(AliasById(r.quest, r.slots[static_cast<std::size_t>(slot)]));  // A 1282 Clear()
+			UpdateActorArray(a_actor);  // SM 443 (the Clear above lands on a later frame: she is skipped here)
+			if (!assigned) {
+				logger::info("slavers: {} {:08X} slaver slot {} cleared (no slaver state to take back)", a_actor->GetDisplayFullName(), a_actor->GetFormID(), slot);
+				return;
 			}
-			if (auto* g = Forms::PropAs<RE::TESGlobal>("DOM_Core", "DOM_SlaverLoadSlave")) {
-				g->value = 0.0f;
-			}
-			logger::info("slavers: {} {:08X} released from slaver slot {}", a_actor->GetDisplayFullName(), a_actor->GetFormID(), slot);
+			logger::info("slavers: {} {:08X} {} from slaver slot {}{}", a_actor->GetDisplayFullName(), a_actor->GetFormID(), a_dismissed ? "dismissed" : "released",
+				slot, dead ? " (dead)" : friendly ? " - stays a potential follower" : "");
 		}
 
 		// the owning quest's script of a dialogue fragment (self.GetOwningQuest() as <class>)
@@ -233,6 +524,10 @@ namespace CoD::Rest::Detail
 			}
 			if (auto* cuffs = Forms::PropAs<RE::TESBoundObject>("SBCDOMEnslave", "SBC_cuffsSetPadded_Black01")) {
 				player->AddObjectToContainer(cuffs, nullptr, 1, nullptr);
+			}
+			if (Registry::IsCaptive(a_target)) {  // as every other Bind caller: Bind on a captive would freeze her for good
+				logger::info("slavers: SBC captive {} {:08X} is already a captive", a_target->GetDisplayFullName(), a_target->GetFormID());
+				return;
 			}
 			Captivity::Bind(a_target);
 			if (!Captivity::Enslave(a_target, Capture::How::Unconscious)) {  // DOM02.Capture(akTarget, "")
@@ -311,6 +606,72 @@ namespace CoD::Rest::Detail
 				player->RemovePerk(perk);
 			}
 		}
+		// the slavers of the loaded save (the co-save is read before this): a slaver an older build recruited has no
+		// mind, no alias state and no kSlaver yet - it gets them now (newActor = false: its sheet and ranks are kept, its
+		// follow / wait ranks become its behaviour, A 1594 SetBehaviourByFaction). A kSlaver whose slot is empty retires.
+		const auto& r = Slots();
+		int         adopted = 0, kept = 0;
+		for (std::size_t i = 0; i < r.slots.size(); ++i) {
+			auto* alias = AliasById(r.quest, r.slots[i]);
+			auto* a = alias ? alias->GetActorReference() : nullptr;
+			if (!a) {
+				continue;
+			}
+			if (Registry::IsSlaver(a) && Mind::Has(a)) {
+				++kept;
+				continue;
+			}
+			if (Forms::IsDeadState(a)) {
+				// a slaver that died under an older build: its death event is long gone (A 1892 OnDeath -> ReleaseAlias).
+				// It is released now, its trainees going back to their owner; the flag first, so the release takes its
+				// ranks back too (review 19.12)
+				if (!Registry::IsCaptive(a)) {
+					Registry::Ensure(a).flags |= Registry::kSlaver;
+				}
+				logger::info("slavers: {} {:08X} in slot {} is dead - released", a->GetDisplayFullName(), a->GetFormID(), i);
+				ReleaseSlaver(a, false);
+				continue;
+			}
+			const bool fresh = !Registry::IsSlaver(a);
+			Adopt(a, static_cast<int>(i), false);
+			if (fresh) {
+				InitialBehaviour(a, true);
+			}
+			++adopted;
+			logger::info("slavers: {} {:08X} in slot {} given its DoM actor state (a slaver from an older build)", a->GetDisplayFullName(), a->GetFormID(), i);
+		}
+		for (const auto id : Registry::SlaverIDs()) {
+			if (SlotOf(ActorOf(id)) < 0) {
+				Retire(id, "not in a slot after the load");
+			}
+		}
+		if (adopted || kept) {
+			logger::info("slavers: {} slaver(s) with a mind after the load, {} adopted", kept + adopted, adopted);
+		}
+	}
+
+	// every ~2 s: the exits DoM's events gave - a dead slaver still in its slot is released (A 1892 OnDeath, when the
+	// death event was missed), a slaver whose slot was emptied by another script retires
+	void TickSlavers()
+	{
+		static auto last = std::chrono::steady_clock::now();
+		const auto  now = std::chrono::steady_clock::now();
+		if (now - last < std::chrono::seconds(2)) {
+			return;
+		}
+		last = now;
+		for (const auto id : Registry::SlaverIDs()) {
+			auto* a = ActorOf(id);
+			if (!a) {
+				continue;  // the form is gone: Registry::OnPostLoad drops the person at the next load
+			}
+			if (SlotOf(a) < 0) {
+				Retire(id, "its slot was emptied");
+			} else if (Forms::IsDeadState(a)) {
+				CoD::Notify(std::string(a->GetDisplayFullName()) + " is dead");  // A 1893
+				ReleaseSlaver(a, false);
+			}
+		}
 	}
 
 	void DefineSlavers()
@@ -348,7 +709,7 @@ namespace CoD::Rest::Detail
 		};
 		S("GetActorAlias", alias);
 		S("GetActorAliasForced", alias);
-		S("GetEmptyAliasIndex", [](C& c) {  // SM 230: the first free slot, or the slot count when all are taken
+		S("GetEmptyAliasIndex", [](C& c) {  // SM 232: the first free slot, or the slot count when all are taken
 			const auto& r = Slots();
 			std::int32_t i = 0;
 			for (; i < static_cast<std::int32_t>(r.slots.size()); ++i) {
@@ -358,7 +719,7 @@ namespace CoD::Rest::Detail
 			}
 			c.Return(i);
 		});
-		S("GetActorFromBase", [](C& c) {  // SM 120
+		S("GetActorFromBase", [](C& c) {  // SM 121
 			auto* base = c.Arg<RE::TESNPC*>(0);
 			RE::Actor* found = nullptr;
 			for (auto* a : Slavers::All()) {
@@ -369,36 +730,41 @@ namespace CoD::Rest::Detail
 			c.Return(found);
 		});
 		S("MakeActorPlayerFriend", [](C& c) { MakePlayerFriend(c.Arg<RE::Actor*>(0)); });
-		S("ClearAliases", [](C& c) {  // SM 76: the essential alias lets go of the actor
+		S("ClearAliases", [](C& c) {  // SM 72: the essential alias lets go of the actor
 			auto* a = c.Arg<RE::Actor*>(0);
 			const auto ids = Forms::PropAliasIDs(kManager, "EssentialRef");
 			if (auto* essential = ids.empty() ? nullptr : AliasById(Slots().quest, ids.front()); essential && a && essential->GetActorReference() == a) {
-				auto* vm = Vm::Get();
-				auto* policy = vm ? vm->GetObjectHandlePolicy() : nullptr;
-				if (vm && policy) {
-					RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> none;
-					vm->DispatchMethodCall(policy->GetHandleForObject(RE::BGSRefAlias::VMTYPEID, essential), "ReferenceAlias", "Clear", RE::MakeFunctionArguments(), none);
-				}
+				ClearAliasNow(essential);
 			}
 		});
-		S("CheckSlaversNewOwner", [](C& c) {  // SM 470: a new owner who is not the player - DoM's slavers wait (sandbox)
+		S("CheckSlaversNewOwner", [](C& c) {  // SM 577: a new owner who is not the player - DoM's slavers wait (sandbox)
 			auto* owner = c.Arg<RE::Actor*>(0);
 			const auto all = Slavers::All();
-			if (owner && !owner->IsPlayerRef()) {
-				for (auto* a : all) {
-					if (Registry::In(a, "DOMActionFollowing")) {
-						Registry::Remove(a, "DOMActionFollowing");
-						Registry::SetRank(a, "DOMActionWaiting", 2);
-					}
+			std::int32_t n = 0;
+			for (auto* a : all) {
+				const auto* person = Registry::Find(a);
+				if (!MindOf(a)) {  // SM 589: akActor.mind != None
+					continue;
 				}
+				// SM 578: only the player as the owner returns early - any other owner, None included, sends them to wait
+				if (!(owner && owner->IsPlayerRef()) && person && person->behaviour == Registry::Behaviour::Follow && StateOf(a) == ActorAlias::State::None) {
+					Captivity::SetBehaviour(a, Registry::Behaviour::Sandbox, "new owner: the slaver waits");  // SM 590 EnterWaitSandbox
+				}
+				++n;
 			}
-			c.Return(static_cast<std::int32_t>(all.size()));
+			// SM 578: the player is the owner again - the actor count, nothing to do
+			c.Return(owner && owner->IsPlayerRef() ? static_cast<std::int32_t>(all.size()) : n);
 		});
-		S("HudNotification", [](C& c) { CoD::Notify(c.Arg<std::string>(0)); });
-		S("LogInfo", [](C& c) { logger::info("slavers: {}", c.Arg<std::string>(0)); });
-		S("LogTrace", [](C&) {});
+		S("HudNotification", [](C& c) {  // SM 613: debug mode only
+			if (Settings::Bool("DebugMode")) {
+				CoD::Notify(c.Arg<std::string>(0));
+			}
+		});
+		S("LogInfo", [](C& c) { logger::info("slavers: {}", c.Arg<std::string>(0)); });  // SM 603
+		S("LogTrace", [](C&) {});                                                         // SM 607 (verbose mode)
 		// the roster's own bookkeeping (the actor array, the script pointers, the bootstrap events): the roster is read
-		// from the aliases each time here (SM 23 Initialize, 380 CheckActorAliases, 408 UpdateActorArray, 462 ReCheck)
+		// from the aliases each time here (SM 30 Initialize, 446 CheckActorAliases, 566 ReCheck, 48 RegisterForBootstrap);
+		// SM 490 UpdateActorArray's index factions are written by AddSlaver / ReleaseSlaver
 		for (const char* fn : { "Initialize", "CheckActorAliases", "UpdateActorArray", "ReCheck", "RegisterForBootstrap" }) {
 			Shim::Quiet("DOM_SlaverManager", fn);
 		}
@@ -477,48 +843,31 @@ namespace CoD::Slavers
 {
 	bool IsSlaver(RE::Actor* a_actor) { return Rest::Detail::SlotOf(a_actor) >= 0; }
 
-	RE::Actor* Recruit(RE::Actor* a_actor)  // SM 199
+	RE::Actor* Recruit(RE::Actor* a_actor)  // SM 256
 	{
-		if (!a_actor || Rest::Detail::Refused(a_actor)) {
+		if (!a_actor || Rest::Detail::Refused(a_actor)) {  // SM 259-293
 			return nullptr;
 		}
-		Rest::Detail::MakePlayerFriend(a_actor);
-		if (auto* f = Forms::PropAs<RE::TESFaction>("DOM_SlaverManager", "DOMNoCleanCrimeFaction")) {
-			Forms::SetFaction(a_actor, f, 1);
-		}
-		if (!Add(a_actor)) {
+		Rest::Detail::MakePlayerFriend(a_actor);  // SM 295
+		CoreFamily::CloneOrNot(a_actor);          // SM 297: no copy - its clean steps on the original
+		Registry::SetRank(a_actor, "DOMNoCleanCrimeFaction", 1);  // SM 317 (AfterAssign's SetCrimeFaction decides again)
+		if (!Add(a_actor)) {  // SM 320
+			// DoM bug, fixed: DoM trained the slaver skill (SM 322) even when nobody was recruited
 			return nullptr;
 		}
 		if (auto* player = RE::PlayerCharacter::GetSingleton()) {
-			Mind::TrainSkill(player, 16, 0.5f);  // DOM01.TrainSkillSlaver
+			Mind::TrainSkill(player, 16, 0.5f);  // SM 322 DOM01.TrainSkillSlaver
 		}
+		CorePlayer::HasRecruited(a_actor);  // SM 323 DOMPlayerAlias.HasRecruited (P 910)
 		return a_actor;
 	}
 
 	bool Add(RE::Actor* a_actor) { return Rest::Detail::AddSlaver(a_actor); }
 
-	bool Order(RE::Actor* a_actor, std::string_view a_order)
-	{
-		if (!IsSlaver(a_actor)) {
-			return false;
-		}
-		if (a_order == "release") {  // DOMThugRelease: sl_alias.ReleaseOrDelete()
-			Release(a_actor);
-			return true;
-		}
-		// the slaver alias package branches on DOMActionFollowing / DOMActionWaiting as the slave aliases do
-		if (a_order == "follow") {
-			Registry::Remove(a_actor, "DOMActionWaiting");
-			Registry::SetRank(a_actor, "DOMActionFollowing", 1);
-		} else {
-			Registry::Remove(a_actor, "DOMActionFollowing");
-			Registry::SetRank(a_actor, "DOMActionWaiting", a_order == "sandbox" ? 2 : 1);
-		}
-		ActorAlias::Pap(a_actor, "EvaluatePackage");
-		logger::info("slavers: {} {:08X} order '{}'", a_actor->GetDisplayFullName(), a_actor->GetFormID(), a_order);
-		return true;
-	}
-	void Release(RE::Actor* a_actor) { Rest::Detail::ReleaseSlaver(a_actor); }
+	void Release(RE::Actor* a_actor) { Rest::Detail::ReleaseSlaver(a_actor, false); }
+	void Dismiss(RE::Actor* a_actor) { Rest::Detail::ReleaseSlaver(a_actor, true); }
+
+	RE::BSTSmartPointer<RE::BSScript::Object> Script(RE::Actor* a_actor) { return Rest::Detail::SlotScript(Rest::Detail::SlotOf(a_actor)); }
 
 	std::vector<RE::Actor*> All()
 	{

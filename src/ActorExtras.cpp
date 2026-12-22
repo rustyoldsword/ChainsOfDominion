@@ -232,6 +232,12 @@ namespace CoD::ActorAlias
 			if (!s || !os || IsFriend(*s, a_other->GetFormID())) {
 				return false;
 			}
+			// A 10730: no friendship between a slave and a slaver unless family (type != 0); family types are not
+			// derived here (FriendSpot), so a slave and a slaver never become friends - slaves with slaves, slavers with
+			// slavers (CheckFriendship loops both rosters, A 10946 / 10965)
+			if (auto *m = MindOf(a_actor), *om = MindOf(a_other); m && om && m->is_slave() != om->is_slave()) {
+				return false;
+			}
 			const float x = FriendshipValue(a_actor, a_other);
 			if (x < Setting("FriendThreshold") / 100.0f || Mind::RandomFloat() > x) {
 				return false;
@@ -359,7 +365,7 @@ namespace CoD::ActorAlias
 				return;
 			}
 			auto*      m = IsCaptive(a_actor) ? MindOf(a_actor) : nullptr;
-			const bool restrained = Registry::In(a_actor, "DOMActionTied") || Registry::In(a_actor, "DOMHasRestrains");
+			const bool restrained = IsRestrained(a_actor);
 			const auto front = [&] {  // U 243 FrontActor: 64 units in front of the abuser, facing her
 				const float az = a_abuser->GetAngleZ();
 				a_actor->MoveTo(a_abuser);
@@ -647,6 +653,12 @@ namespace CoD::ActorAlias
 		// --- the order bus (A 2314 DoOrder and the OnOrder* events): an order, by name, ends in the C++ above ---------
 		void Order(RE::Actor* a_actor, RE::Actor* a_sender, std::string_view a_order, const std::string& a_type, bool a_flag)
 		{
+			// every OnOrder* event of DoM ends with is_group_order = false (A 2568-3095), whatever the order did
+			struct GroupOrderEnd
+			{
+				RE::Actor* actor;
+				~GroupOrderEnd() { EndGroupOrder(actor); }
+			} groupOrderEnd{ a_actor };
 			auto* sender = a_sender ? a_sender : Player();
 			const auto pose = [&](const char* a_fn) {
 				std::string fn = a_fn;
@@ -737,9 +749,9 @@ namespace CoD::ActorAlias
 	}
 
 	// ======================================================================================================= shared
-	void Salute(RE::Actor* a_actor, RE::Actor* a_abuser, const std::string& a_pose, bool a_end)  // A 13838 DoSalute
+	void Salute(RE::Actor* a_actor, RE::Actor* a_abuser, const std::string& a_pose, bool a_end)  // A 13838 DoSalute (a slave or a slaver)
 	{
-		if (!IsCaptive(a_actor)) {
+		if (!IsDomActor(a_actor)) {
 			return;
 		}
 		const auto kneel = Settings::Text("KneelPose");
@@ -833,9 +845,14 @@ namespace CoD::ActorAlias
 		if (!Toggle("FriendToggle")) {
 			return;
 		}
-		for (const auto id : Registry::Captives()) {
+		// A 10946-10961 the slaves (DOM02), then A 10965-10980 the slavers (DOM01); CreateFriendship refuses a slave-slaver
+		// pair (A 10730). DoM's slaver loop ran to actorCounter - 1 and skipped the last slaver: DoM bug, fixed.
+		auto ids = Registry::Captives();
+		const auto slavers = Registry::SlaverIDs();
+		ids.insert(ids.end(), slavers.begin(), slavers.end());
+		for (const auto id : ids) {
 			auto* other = ActorOf(id);
-			if (other && other != a_actor && Find(other) && Together(a_actor, other, 2000.0f)) {
+			if (other && other != a_actor && Find(other) && IsDomActor(other) && Together(a_actor, other, 2000.0f)) {
 				CreateFriendship(a_actor, other);
 			}
 		}
@@ -886,7 +903,7 @@ namespace CoD::ActorAlias
 		}
 		if (Registry::In(a_actor, "DOMHasCuffsBack")) {
 			Anim(a_actor, "ZazAPOA002");
-		} else if (!Registry::In(a_actor, "DOMIdleNotAllowed")) {
+		} else if (CanIdle(a_actor)) {  // A 8943 canIdle
 			Anim(a_actor, "IdleDialogueDefensiveHandGesture");
 		}
 	}
@@ -921,17 +938,19 @@ namespace CoD::ActorAlias
 	void DefineExtras()
 	{
 		const auto A = [](std::string_view a_fn, Shim::Handler a_handler) { Shim::On("DOM_Actor", a_fn, std::move(a_handler)); };
+		// a slave slot or a slaver slot: the order bus (K 8869 DOMAllOrderSlavesAndSlavers sends Follow / StandStill /
+		// WaitHere / FightForMe / Praise ... to the slavers as well, K 8911) and the salutes
 		const auto self = [](C& c) -> RE::Actor* {
 			auto* actor = c.SelfActor();
-			return IsCaptive(actor) ? actor : nullptr;
+			return IsDomActor(actor) ? actor : nullptr;
 		};
 		// --- salute, display, marks, kiss ---
 		A("DoSalute", [self](C& c) { if (auto* a = self(c)) { Salute(a, c.Arg<RE::Actor*>(0), c.Arg<std::string>(1), true); } });
 		A("Interact_StartSalute", [self](C& c) { if (auto* a = self(c)) { Salute(a, c.Arg<RE::Actor*>(0), c.Arg<std::string>(1), false); } });
 		A("Interact_EndSalute", [self](C& c) { if (auto* a = self(c)) { EndSalute(a); } });
 		A("Anim_Salute", [self](C& c) { if (auto* m = MindOf(self(c))) { m->aa_Anim_Salute(); } });
-		A("Anim_Kneel", [self](C& c) { if (auto* a = self(c); a && !Registry::In(a, "DOMIdleNotAllowed")) { Anim(a, Settings::Text("KneelPose")); } });
-		A("Anim_Attention", [self](C& c) { if (auto* a = self(c); a && !Registry::In(a, "DOMIdleNotAllowed")) { Anim(a, Settings::Text("AttentionPose")); } });
+		A("Anim_Kneel", [self](C& c) { if (auto* a = self(c); a && CanIdle(a)) { Anim(a, Settings::Text("KneelPose")); } });  // A 8887
+		A("Anim_Attention", [self](C& c) { if (auto* a = self(c); a && CanIdle(a)) { Anim(a, Settings::Text("AttentionPose")); } });  // A 8868
 		A("IsAttentive", [](C& c) { const auto* s = Find(c.SelfActor()); c.Return(s && s->attentive); });
 		A("DoDisplay", [self](C& c) { if (auto* a = self(c)) { Display(a, c.Arg<RE::Actor*>(0)); } });
 		A("Interact_Brand", [self](C& c) { if (auto* a = self(c)) { Mark(a, c.Arg<RE::Actor*>(0), true, true); } });
@@ -996,11 +1015,13 @@ namespace CoD::ActorAlias
 		for (const char* order : orders) {
 			Shim::On("DOM_Actor", std::string("OnOrder") + order, [order](C& c) {
 				auto* a = c.SelfActor();
-				if (!IsCaptive(a)) {
+				if (!IsDomActor(a)) {
 					return;
 				}
 				if (std::string_view(order) == "Animate") {  // A 2560: Anim_IdleByString (needs canIdle) or Anim_LocalByString
-					if (!c.Arg<bool>(3) || !Registry::In(a, "DOMIdleNotAllowed")) {
+					if (!c.Arg<bool>(3)) {
+						AnimLocal(a, c.Arg<std::string>(2));  // canAnimate, calm, send (the local half sent without its test)
+					} else if (CanIdle(a)) {
 						Anim(a, c.Arg<std::string>(2));
 					}
 					return;

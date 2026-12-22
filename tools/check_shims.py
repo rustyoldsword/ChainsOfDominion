@@ -33,6 +33,7 @@ import gen_shims as G       # noqa: E402
 import build_shims as B     # noqa: E402
 psclib = G.psclib
 
+# the .pex of the mod; its .psc are read from <upstream>\Source, or from the backup copy (gen_shims.source_dir_for)
 DEFAULT_UPSTREAM = os.path.join(G.ROOT, "mods", "PAH Diary Of Mine", "Scripts")
 DEFAULT_SHIMS = os.path.join(HERE, "..", "shims")
 ALIAS_FAMILY = {"alias", "referencealias", "locationalias"}

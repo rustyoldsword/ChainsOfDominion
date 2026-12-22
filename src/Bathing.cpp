@@ -108,10 +108,10 @@ namespace CoD::Bathing
 			}
 		}
 
-		void Anim(RE::Actor* a_actor, const std::string& a_event)
+		void Anim(RE::Actor* a_actor, const std::string& a_event)  // Debug.SendAnimationEvent through the one send (R7)
 		{
-			if (a_actor && !a_event.empty() && a_actor->Is3DLoaded() && Animations::Allowed(a_actor, a_event) && Captivity::AnimationAllowed(a_actor, a_event)) {
-				a_actor->NotifyAnimationGraph(a_event);
+			if (a_actor && a_actor->Is3DLoaded()) {
+				Animations::Send(a_actor, a_event);
 			}
 		}
 
@@ -711,7 +711,7 @@ namespace CoD::Bathing
 				key = sex == 1 ? "DOMBathRagFemale" : "DOMBathRagMale";
 				bath->efficiency = sex == 1 ? 24.0f : 26.0f;
 			}
-			bath->idles = Animator::List(key, 1);
+			bath->idles = Animator::Playable(Animator::List(key, 1));  // a GS step only with GSPoses loaded
 			if (!bath->idles.empty()) {
 				Anim(a_target, bath->idles[0]);  // first animation
 			}
@@ -773,7 +773,7 @@ namespace CoD::Bathing
 				return;
 			}
 			if (MindOf(a_actor)) {
-				if (Registry::In(a_actor, "DOMHasRestrains") || Registry::In(a_actor, "DOMActionTied")) {
+				if (ActorAlias::IsRestrained(a_actor)) {
 					Captivity::Untie(a_actor, "the restraint comes off for the bath");
 				}
 			} else if (Registry::In(a_actor, "DOMActionTied")) {

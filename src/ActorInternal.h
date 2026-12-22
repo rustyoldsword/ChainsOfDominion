@@ -90,12 +90,17 @@ namespace CoD::ActorAlias
 		float  nextGameUpdate{ 0.0f }; // game days of the next OnUpdateGameTime
 		float  nextFriendCheck{ 0.0f }; // game days of the next CheckFriendship
 		bool   loaded3D{ false };       // her 3D was there at the last tick (the state is re-applied when it comes back)
+		// a Home Sweet Home call DoM made inside EnterGuardCamp / EnterDropTraineesAndComeBack (A 6198-6233) whose answer
+		// is awaited: its token (0 = none; every behaviour change and new travel order drops it, ActorState.cpp Leave /
+		// EnterHook) and when the last step was asked (game days: a paused game does not run the timeout out)
+		std::uint32_t hshToken{ 0 };
+		float         hshSince{ 0.0f };
 		std::vector<std::pair<double, std::function<void(RE::Actor*)>>> later;  // the latent Wait()s of DoM, in order
 	};
 
 	Slave*     Find(RE::Actor* a_actor);
 	Slave*     Find(RE::FormID a_id);
-	Slave&     Ensure(RE::Actor* a_actor);  // captives only
+	Slave&     Ensure(RE::Actor* a_actor);  // DoM actors only (captives and recruited slavers)
 	State      StateOf(RE::Actor* a_actor);
 	Mind::Mind* MindOf(RE::Actor* a_actor);
 	RE::Actor* ActorOf(RE::FormID a_id);
@@ -107,6 +112,11 @@ namespace CoD::ActorAlias
 	bool Enter(RE::Actor* a_actor, State a_state, const char* a_why);
 	bool InState(RE::Actor* a_actor, State a_state);
 	bool IsCaptive(RE::Actor* a_actor);
+	// a living DOM_Actor of the player: a captive or a recruited slaver (Registry::kSlaver). DoM's DOM_Actor / DOM_Mind
+	// scripts sit on the slave slots and on the slaver slots alike; the behaviour setter, the update loops and the orders
+	// the thug dialogue and the keys give a slaver take this test. Slave-only parts keep IsCaptive or the mind's own
+	// is_slave / is_player_slave gates, where DoM has them.
+	bool IsDomActor(RE::Actor* a_actor);
 
 	// --- helpers DoM's DOM_Util / engine calls ---------------------------------------------------------------------
 	void Anim(RE::Actor* a_actor, std::string_view a_event);  // Debug.SendAnimationEvent (Amputee veto respected)
@@ -173,7 +183,11 @@ namespace CoD::ActorAlias
 	// ActorBehaviours.cpp, for the leftovers port
 	void TrainerOf(RE::Actor* a_trainee, RE::Actor* a_trainer);      // A 11011 SetTrainer
 	void Untrain(RE::Actor* a_trainee);                              // A 10994 SeparateFromTrainer
-	void SecureTraineesOf(RE::Actor* a_trainer, bool a_furniture);   // A 11755 / 11787
+	void SecureTraineesOf(RE::Actor* a_trainer, int a_mode);         // 0 tie up A 11755, 1 furniture A 11787, 2 chain A 11771
+	// a trainer: a living captive or a recruited slaver of DOM01 (the thug dialogue's DOM_Actor trainer functions)
+	[[nodiscard]] bool CanTrain(RE::Actor* a_actor);
+	// DOM_Core._actor_to_join (C 10917) after a load / new game: the actor the save keeps in DOMSlaverLoadSlave
+	void RestoreActorToJoin();
 	void PoseTraineesOf(RE::Actor* a_trainer, const char* a_order);  // A 11604 / 11695 ("DoDance", "DoSubmissive")
 	// a_kind 0 EnterOnDuty, 1 EnterOnDutyWork (a_workMode = DOMWorkMode), 2 EnterOnDutyOverseer (A 18804-18833)
 	void OnDutyOrder(RE::Actor* a_actor, int a_kind, const std::string& a_msg, const std::string& a_title, int a_workMode);
@@ -185,6 +199,11 @@ namespace CoD::ActorAlias
 	RE::Actor* NextTraineeForPunishment(RE::Actor* a_trainer);  // A 22287 GetNextTraineeForPunishment
 	// ActorRoutes.cpp: the orders of the bus (A 2314 DoOrder) the leftovers port serves; false = not one of them
 	bool RestOrder(RE::Actor* a_actor, RE::Actor* a_sender, const std::string& a_order, const std::string& a_type, bool a_flag);
+	// DOM_Actor.is_group_order: an Auto property of the slot script the group order menus set before the order (K 8762-
+	// 8929, CoreKeys GroupOrderFlag). Read where DoM reads it; cleared at the end of every order, as each OnOrder* event
+	// of DoM ends (A 2568-3095 "is_group_order = false"). ActorRoutes.cpp.
+	[[nodiscard]] bool IsGroupOrder(RE::Actor* a_actor);
+	void               EndGroupOrder(RE::Actor* a_actor);
 }
 
 #include "Vm.h"

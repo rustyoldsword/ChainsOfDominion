@@ -50,6 +50,18 @@ DEFAULT_OVERRIDES = {
     "removegagtoggle": 1,
     # owner 07.12: the player's ledger is not handed out on its own (not immersive); the menu turns it on
     "playerledgertoggle": 0,
+    # owner 18.12: a captured bandit / necromancer leaves its enemy faction, or soldiers and guards keep attacking the
+    # slave (DoM: off)
+    "cleanextrafaction": 1,
+}
+
+
+# MCM options DoM kept only in a DOM_Core property and never wrote to Settings.json (no persisted key): they are still
+# settings of DoM's menu and the port reads them, so they get an entry under the property's own name. state -> key.
+UNPERSISTED_OPTIONS = {
+    # DOM_Core 381 "int Property MaxNumberOfFriends = 5", slider DOM_MCM 1280-1293 / 3679 (Personality, 0-16 step 1);
+    # read by DOM_Actor.TryMakeFriend (ActorExtras.cpp). Without the entry it read as 0 and a slave had 1 friend.
+    "PUN_MaxNumberOfFriends": "MaxNumberOfFriends",
 }
 
 
@@ -97,8 +109,18 @@ def main():
         for k in o.get("keys", []):
             first_option.setdefault(k, o)
 
+    persisted = list(inv["persisted"])
+    for o in inv["options"]:
+        key = UNPERSISTED_OPTIONS.get(o.get("state") or "")
+        if key and key.lower() not in first_option:
+            first_option[key.lower()] = o
+            d = number(o.get("default"))
+            persisted.append({"key": key, "type": "float" if isinstance(d, float) and d != int(d) else "int",
+                              "default": str(int(d)) if isinstance(d, float) and d == int(d) else o.get("default"),
+                              "backing": o.get("backing") or {}})
+
     out = []
-    for p in inv["persisted"]:
+    for p in persisted:
         key = p["key"]
         if "<N>" in key:
             continue  # per-kink filter loops: handled by the kink module, not a plain setting

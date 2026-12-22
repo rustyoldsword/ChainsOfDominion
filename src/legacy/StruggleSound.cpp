@@ -293,7 +293,7 @@ namespace DOMFW::StruggleSound
 			g_fights.push_back(std::move(f));
 			if (!g_running) {
 				g_running = true;
-				RunEvery(std::chrono::milliseconds(50), Pump);
+				RunEvery(std::chrono::milliseconds(50), Pump, true);  // only Pump clears g_running; the fights are cleared on load (Reset)
 			}
 		});
 	}

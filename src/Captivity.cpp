@@ -1,13 +1,17 @@
 #include "Captivity.h"
 
+#include "ActorAlias.h"
 #include "Animations.h"
 #include "Api.h"
 #include "Clothes.h"
+#include "CoreLib.h"
 #include "Devices.h"
 #include "Diary.h"
 #include "Forms.h"
 #include "Input.h"
+#include "Items.h"
 #include "Knockout.h"
+#include "legacy/AcheronBridge.h"
 #include "Mind.h"
 #include "Personality.h"
 #include "QuestLines.h"
@@ -15,6 +19,7 @@
 #include "Settings.h"
 #include "WaitArea.h"
 #include "Shim.h"
+#include "Util.h"
 #include "Vm.h"
 
 #include <nlohmann/json.hpp>
@@ -84,16 +89,13 @@ namespace CoD::Captivity
 
 		std::function<bool(RE::Actor*, std::string_view)> g_animationVeto;  // false = do not play (set by Amputee)
 
-		void Anim(RE::Actor* a_actor, std::string_view a_event)
-		{
-			if (a_actor && !a_event.empty() && Animations::Allowed(a_actor, a_event) && (!g_animationVeto || g_animationVeto(a_actor, a_event))) {
-				a_actor->NotifyAnimationGraph(RE::BSFixedString(a_event));  // Debug.SendAnimationEvent
-			}
-		}
+		// Debug.SendAnimationEvent through the one send (R7, 19.12): this copy skipped the Acheron check, though the pose
+		// re-sent every 3 s goes through it, and never put the weapon away
+		void Anim(RE::Actor* a_actor, std::string_view a_event) { Animations::Send(a_actor, a_event); }
 
 		void Calm(RE::Actor* a_actor)  // DOM_Util.CalmActorFast
 		{
-			a_actor->StopAlarmOnActor();
+			Forms::StopCombatAlarm(a_actor);
 			if (a_actor->IsInCombat()) {
 				a_actor->StopCombat();
 			}
@@ -292,6 +294,19 @@ namespace CoD::Captivity
 					++removed;
 				}
 			}
+			// C 9754 DOMGenerator.RemoveExtraFactions(akRef, cleanExtraFaction) (G 6914), the last step of CleanFactions:
+			// the port left it out, so a captured bandit stayed in BanditFaction and the Imperial soldiers kept attacking
+			// her as a slave (18.12)
+			std::vector<const char*> extra{ "IsGuardFaction", "GuardDialogueFaction" };
+			if (Settings::Bool("CleanExtraFaction")) {
+				extra.insert(extra.end(), { "BanditFaction", "ForswornFaction", "HagravenFaction", "NecromancerFaction", "WarlockFaction", "VampireFaction" });
+			}
+			for (const char* name : extra) {
+				if (auto* faction = Forms::PropAs<RE::TESFaction>("DOM_Generator", name); faction && Forms::InFaction(a_actor, faction)) {
+					Forms::RemoveFaction(a_actor, faction);
+					++removed;
+				}
+			}
 			return removed;
 		}
 
@@ -313,7 +328,11 @@ namespace CoD::Captivity
 		{
 			switch (a_how) {
 			case Capture::How::Unconscious:
-				return "DOMBaboFaintF_S";  // Animations.json DOMCaptureFloor, last stage
+				// DoM's pick, the last stage of DOMCaptureFloor, DOMBaboFaintF_S, is a one-shot (FNIS "-a", 5.7 s: she sits up
+				// from the floor). It is no pose to hold: at its end the graph went back to the standing idle, and the
+				// re-send below laid her down again - up and down while she waited for her first words (owner, 18.12).
+				// The faint's own loop (FNIS cyclic, 8 s, pelvis 13 / head 36 throughout) keeps her down for good.
+				return "DOMBaboFaintF_Loop";
 			// Capture::How::Asleep: the sleeper is woken and stands before it is enslaved (owner's rule 28.11), so it
 			// cowers like any other new captive instead of DoM's DOMZapBedTied (DOMCaptureSleeping)
 			case Capture::How::FromBehind:
@@ -361,15 +380,10 @@ namespace CoD::Captivity
 			if (!a_actor || !a_object) {
 				return;
 			}
-			if (Worn(a_actor, a_object)) {
-				if (auto* manager = RE::ActorEquipManager::GetSingleton()) {
-					manager->UnequipObject(a_actor, a_object, nullptr, 1, nullptr, false, true, false);
-				}
-			}
-			const auto counts = a_actor->GetInventoryCounts([a_object](RE::TESBoundObject& a_item) { return &a_item == a_object; });
-			const auto it = counts.find(a_object);
-			if (it != counts.end() && it->second > 0) {
-				a_actor->RemoveItem(a_object, it->second, a_to ? RE::ITEM_REMOVE_REASON::kStoreInContainer : RE::ITEM_REMOVE_REASON::kRemove, nullptr, a_to);
+			// Deviation (R6): DoM unequipped, then removed; never both in one frame here - every copy leaves, so RemoveItem
+			// alone, which takes the worn one off itself (Gear::TakeAway)
+			if (const auto n = Gear::Count(a_actor, a_object); n > 0) {
+				Gear::TakeAway(a_actor, a_object, n, a_to ? Gear::Away::kStore : Gear::Away::kDelete, a_to, false, true);
 			}
 		}
 
@@ -435,6 +449,10 @@ namespace CoD::Captivity
 		{
 			switch (a_old) {
 			case Behaviour::None:
+				// a new captive (no behaviour yet) may carry the follow rank of a free NPC the player had following
+				// (C 6334 NPCStartFollowMe); RestartBehaviour drops every DOMAction rank (A 12047), the follow one too
+				Registry::Remove(a_actor, "DOMActionFollowing");
+				[[fallthrough]];
 			case Behaviour::Wait:
 			case Behaviour::Sandbox:
 				Registry::Remove(a_actor, "DOMActionWaiting");
@@ -465,10 +483,10 @@ namespace CoD::Captivity
 		}
 	}
 
-	void Bind(RE::Actor* a_actor)
+	std::int32_t Bind(RE::Actor* a_actor)
 	{
 		if (!a_actor) {
-			return;
+			return 0;
 		}
 		auto& person = Registry::Ensure(a_actor);
 		auto* av = a_actor->AsActorValueOwner();
@@ -481,7 +499,7 @@ namespace CoD::Captivity
 			person.flags |= Registry::kOriginals;
 		}
 		// knocked out by Knockout Extensions or defeated by Acheron: handed back the way its own mod does it first
-		Knockout::Wake(a_actor);
+		const auto woken = Knockout::Wake(a_actor);
 		Calm(a_actor);
 		if (av) {  // DOM_SlaveManager.LockActor (2.3)
 			av->SetActorValue(RE::ActorValue::kAggression, 0.0f);
@@ -490,8 +508,13 @@ namespace CoD::Captivity
 			av->SetActorValue(RE::ActorValue::kMorality, 0.0f);
 		}
 		Registry::SetRank(a_actor, "DOMBeingCaptured", 1);
-		AddVanilla(a_actor, "DunPlayerAllyFaction");
+		// SM 274; remembered when it was ours, so that an NPC Enslave does not take gets out of it again
+		if (auto* ally = Forms::Get<RE::TESFaction>("DunPlayerAllyFaction"); ally && !Forms::InFaction(a_actor, ally)) {
+			Forms::SetFaction(a_actor, ally, 0);
+			person.flags |= Registry::kAllyByBind;
+		}
 		CanMove(a_actor, false);
+		return woken;
 	}
 
 	bool Enslave(RE::Actor* a_actor, Capture::How a_how)
@@ -500,12 +523,26 @@ namespace CoD::Captivity
 		if (!a_actor || !player || a_actor->IsChild()) {
 			return false;
 		}
+		// SM 412-416 AddActor: one already in a slave alias is not added again. A capture that ends later than another one
+		// on the same NPC (the abduction spell or a bleed-out effect during the capture scene) gave her a second slot.
+		// Nothing of a second Bind is undone: everything it set she has as a captive already.
+		if (Registry::IsCaptive(a_actor)) {
+			logger::info("captivity: {} {:08X} is already a captive - not taken twice", a_actor->GetDisplayFullName(), a_actor->GetFormID());
+			return false;
+		}
 		const auto slot = FreeSlot();
 		auto&      person = Registry::Ensure(a_actor);
 		if (!slot) {
-			// nothing of Bind may stay on an NPC that is not taken after all
+			// nothing of Bind may stay on an NPC that is not taken after all.
+			// DoM bug, fixed: AddActor refused her (SM 420) after LockActor (SM 274) and MakeActorPlayerFriend (SM 283) had
+			// put her into DunPlayerAllyFaction, and nothing took her out (K 10747 only drops DOMBeingCaptured): a bandit
+			// the player failed to take stayed a player ally for good. Out again, unless she was an ally before.
 			Notify("You have reached your maximum number of slaves");
 			Registry::Remove(a_actor, "DOMBeingCaptured");
+			if (person.Is(Registry::kAllyByBind)) {
+				RemoveVanilla(a_actor, "DunPlayerAllyFaction");
+				person.flags &= ~static_cast<std::uint32_t>(Registry::kAllyByBind);
+			}
 			if (auto* av = a_actor->AsActorValueOwner(); av && person.Is(Registry::kOriginals)) {
 				av->SetActorValue(RE::ActorValue::kAggression, person.aggression);
 				av->SetActorValue(RE::ActorValue::kConfidence, person.confidence);
@@ -543,15 +580,31 @@ namespace CoD::Captivity
 		// removed below: DOM_Core.CloneOrNot reads the five origin indices first, and the generator reads them too
 		Personality::Ensure(a_actor);
 
-		// crime faction and friendship (2.3 C4-C5, 2.4)
-		if (auto* crime = a_actor->GetCrimeFaction()) {
-			person.crimeFaction = crime->GetFormID();
-			RE::TESFaction* none = nullptr;
-			Pap(a_actor, "SetCrimeFaction", std::move(none));
-			if (Settings::Bool("CleanCrimeFaction")) {
+		// crime faction and friendship (2.3 C4-C5, 2.4): SM 345-346, CloneOrNot's cleanCrimeFaction (C 8897-8903), SM 376-381
+		// and DOM_Actor.SetCrimeFaction (A 9398-9412, from AddActor A 671) folded into one step on the kept NPC.
+		// person.crimeFaction is DoM's origCrimeFaction; 0 stands for the DOMPlayerEnemyFaction placeholder (A 9404), for
+		// which GetCrimeFaction gives None (A 9432) and no alarm is raised (A 9585).
+		{
+			auto* crime = a_actor->GetCrimeFaction();
+			if (crime && crime == Forms::Get<RE::TESFaction>("DOMPlayerEnemyFaction")) {  // A 9403
+				crime = nullptr;
+			}
+			person.crimeFaction = 0;
+			if (crime) {
+				RE::TESFaction* none = nullptr;
+				Pap(a_actor, "SetCrimeFaction", std::move(none));  // SM 346 / A 9411
+				// out of the faction either way: option on C 8901, option off A 9408.
+				// DoM bug, fixed: with the option on, SM 346 had already set the crime faction to None before CloneOrNot
+				// read it (C 8898), so C 8901 never ran and the slave stayed a member of her old crime faction.
 				Forms::RemoveFaction(a_actor, crime);
 			}
-			Registry::SetRank(a_actor, "DOMNoCleanCrimeFaction", 1);
+			if (crime && !Settings::Bool("CleanCrimeFaction")) {
+				person.crimeFaction = crime->GetFormID();                   // A 9402
+				Registry::SetRank(a_actor, "DOMNoCleanCrimeFaction", 1);  // A 9407 (SM 379 / 380)
+			} else {
+				// no crime faction (A 9404-9405), or "clean crime faction" on: forgotten (C 8899-8903 -> A 9404)
+				Registry::Remove(a_actor, "DOMNoCleanCrimeFaction");
+			}
 		}
 		const int cleaned = CleanEnemyFactions(a_actor);
 
@@ -566,6 +619,9 @@ namespace CoD::Captivity
 		Registry::Remove(a_actor, "DOMActorExcludedFaction");
 		Registry::Remove(a_actor, "DOMActorExcludedDialogue");
 		Registry::Remove(a_actor, "DOMActorInTransfer");
+		if (auto* knockedOut = CoreLib::HshKnockedOutFaction()) {  // A 666-668 (AfterAssign): Home Sweet Home's knocked-out mark
+			Forms::RemoveFaction(a_actor, knockedOut);
+		}
 		for (const char* faction : { "DunPlayerAllyFaction", "BardAudienceExcludedFaction", "WINeverFillAliasesFaction", "dunPrisonerFaction" }) {
 			AddVanilla(a_actor, faction);
 		}
@@ -578,6 +634,16 @@ namespace CoD::Captivity
 		Registry::SetRank(a_actor, "DOMSlaveManagerFaction", 0);
 		const auto sex = base ? base->GetSex() : RE::SEX::kMale;
 		Registry::SetRank(a_actor, "DOMActorGender", sex == RE::SEX::kFemale ? 1 : 0);
+
+		person.flags &= ~static_cast<std::uint32_t>(Registry::kAllyByBind);  // taken: the faction is the slave's now (SM 283)
+
+		// A 676 AfterAssign: ActorUtil.ClearPackageOverride - a free NPC the player had following or waiting
+		// (DOMFollowPlayerAndWait, C 6334) or tied as a stranger (DOMBeTiedOrWait) keeps no override of before; the slot's
+		// packages lead from here (A 677 SetCombatPackageOverride is the mind's, Mind::OnCaptured)
+		{
+			RE::Actor* actor = a_actor;
+			Vm::CallStatic("ActorUtil", "ClearPackageOverride", Vm::Callback{}, std::move(actor));
+		}
 
 		// the slot: DoM's own alias gives the packages and satisfies the dialogue that tests the alias (2.5 A5)
 		slot->quest->ForceRefIntoAlias(static_cast<std::uint32_t>(slot->alias), a_actor);
@@ -603,10 +669,38 @@ namespace CoD::Captivity
 		Mind::OnCaptured(a_actor, true, profile);  // DOM_SlaveManager.AddActor -> DOM_Mind.AfterAssign(true, newActor = true, true)
 		Diary::OnCaptured(a_actor, a_how);  // DOM_SlaveManager.Capture 389-390: DOM04.NotifyCapture / NotifyCaptureCircumstances1 (+2 from DOM_Keys)
 
+		// DoM bug, fixed: a DOMActionTied rank she carried in from before (Kimli's X-cross in DOM03 = 4, a stranger the
+		// player tied = 1) survived the capture: AfterAssign's tied branch is thrown away by SetInitialBehaviour
+		// (__behaviour = "do_nothing", A 1350), whose EndBehaviour does not drop the rank. The rank opens
+		// "You're a slave now!" > DOM01SlaveNewKeepTied, which only calls InformIsCaptured: she stayed fleeing for good,
+		// her capture pose re-sent on the floor and the slave panel hidden (owner, Kimli 18.12). The capture pose holds
+		// her now; she is not tied until a tie-up says so.
+		if (const int tied = Registry::Rank(a_actor, "DOMActionTied"); tied >= 0) {  // KeepTied asks for membership, any rank
+			Registry::Remove(a_actor, "DOMActionTied");
+			logger::info("captivity: {} {:08X} - leftover DOMActionTied {} dropped at the capture", a_actor->GetDisplayFullName(), a_actor->GetFormID(), tied);
+		}
 		// 2.8: cowering in the pose the capture ended in, until the player talks to the new slave
 		SetBehaviour(a_actor, Behaviour::Fleeing, "captured");
 		a_actor->AllowPCDialogue(true);  // DOM_Actor.ResetDialogue, the last step of AddActor
 		a_actor->AllowBleedoutDialogue(true);
+		// Bind calmed her while she was still a bandit; her factions changed since, and the engine caches fight reactions:
+		// calmed once more on her new factions, or she stays the player's enemy (18.12)
+		Forms::StopCombatAlarm(a_actor);
+		// DOM_Util.CalmActorFast (U 216): StopCombatAlarm, sheathe, Wait(1.0). A captive taken by H with her weapon still
+		// out re-acquired the player as her combat target right after this calm and stayed hostile - no dialogue (owner
+		// 19.12, Bandit 000E5F76 wounded: combat state 2, target the player, weapon out after the commit; a second calm once
+		// the weapon was away held). The Acheron path calmed her once more by chance; every capture does now.
+		{
+			const auto id = a_actor->GetFormID();
+			Util::AfterSheathe(a_actor, "the new captive's calm", [id] {
+				auto* a = RE::TESForm::LookupByID<RE::Actor>(id);
+				if (a && Registry::IsCaptive(a) && !Forms::IsDeadState(a)) {
+					Forms::StopCombatAlarm(a);
+					logger::info("captivity: {} {:08X} calmed again with her weapon away (CalmActorFast)", a->GetDisplayFullName(), id);
+				}
+			});
+		}
+		DOMFW::Acheron::OnCaptured(a_actor);  // still pacified by Acheron: released now and calmed after it
 		g_loaded.insert(a_actor->GetFormID());
 
 		SKSE::ModCallbackEvent event{ "COD_CaptiveCommitted", "", 0.0f, a_actor };
@@ -621,7 +715,9 @@ namespace CoD::Captivity
 	void SetBehaviour(RE::Actor* a_actor, Behaviour a_behaviour, const char* a_why)
 	{
 		auto* person = Registry::Find(a_actor);
-		if (!a_actor || !person || !person->Is(Registry::kCaptive) || Forms::IsDeadState(a_actor)) {
+		// a captive or a recruited slaver: DOM_Actor's behaviour setter (A 18171) runs on DOM01's slaver slots as well
+		// (the thug dialogue's follow / wait / guard / camp / punish / sex-train orders, SetInitialBehaviour A 1461)
+		if (!a_actor || !person || !(person->Is(Registry::kCaptive) || person->Is(Registry::kSlaver)) || Forms::IsDeadState(a_actor)) {
 			return;
 		}
 		const auto old = person->behaviour;
@@ -717,7 +813,8 @@ namespace CoD::Captivity
 	void TieUp(RE::Actor* a_actor, const char* a_why)
 	{
 		auto* person = Registry::Find(a_actor);
-		if (!a_actor || !person || !person->Is(Registry::kCaptive)) {
+		// a captive or a recruited slaver (K 7776 akActor.EnterTieUp on the GetActor alias, a slaver slot too)
+		if (!a_actor || !person || !(person->Is(Registry::kCaptive) || person->Is(Registry::kSlaver))) {
 			return;
 		}
 		Wear(a_actor, Cuffs());  // 4.3 T3-T5
@@ -731,7 +828,7 @@ namespace CoD::Captivity
 	void Untie(RE::Actor* a_actor, const char* a_why)
 	{
 		auto* person = Registry::Find(a_actor);
-		if (!a_actor || !person || !person->Is(Registry::kCaptive)) {
+		if (!a_actor || !person || !(person->Is(Registry::kCaptive) || person->Is(Registry::kSlaver))) {  // as TieUp
 			return;
 		}
 		Calm(a_actor);
@@ -747,13 +844,54 @@ namespace CoD::Captivity
 		SetBehaviour(a_actor, Behaviour::Follow, a_why);  // U5: untied by the player
 	}
 
-	void Release(RE::Actor* a_actor, const char* a_why, bool a_freed)
+	void TakeOffRestraints(RE::Actor* a_actor)
+	{
+		if (!a_actor) {
+			return;
+		}
+		Devices::OnRelease(a_actor);  // the gag / blindfold / plug / cuffs orders' items (A 1298 ExitCuffed)
+		TakeOff(a_actor, Cuffs());
+		TakeOff(a_actor, Gag());
+		TakeOff(a_actor, Blindfold());
+		Registry::Remove(a_actor, "DOMHasBlindfold");
+		if (Registry::In(a_actor, "DOMHasCuffsBack")) {
+			Registry::Remove(a_actor, "DOMHasCuffsBack");
+			Anim(a_actor, "OffsetStop");
+		}
+		CanMove(a_actor, true);
+	}
+
+	// A 1224-1230 BeforeClear on a dead DOM_Actor: reset_on_behaviour_change = false, behaviour = "dead" - the setter
+	// (A 18171, the IsPassedOut test spares the dead) runs the old state's EndBehaviour, so its ranks, markers and the
+	// whip go; no state starts, and canMove is never set on a corpse (A 1263). The port skipped this: a dead slave on
+	// duty or a dead guard kept DOMActionOnDuty / DOMActionGuard (review 19.12).
+	void EndBehaviourOnDeath(RE::Actor* a_actor)
+	{
+		auto* person = Registry::Find(a_actor);
+		if (!a_actor || !person || (person->behaviour == Behaviour::None && ActorAlias::StateName(a_actor).empty())) {
+			return;
+		}
+		const auto old = person->behaviour;
+		if (g_ext.leave) {
+			g_ext.leave(a_actor, old);
+		}
+		EndBehaviour(a_actor, old);
+		Registry::Remove(a_actor, "DOMActionFleeing");
+		person->behaviour = Behaviour::None;
+		logger::info("captivity: {} {:08X} {} -> dead (its behaviour ends)", a_actor->GetDisplayFullName(), a_actor->GetFormID(), Registry::Name(old));
+	}
+
+	void Release(RE::Actor* a_actor, const char* a_why, bool a_freed, bool a_ransomed)
 	{
 		auto* person = Registry::Find(a_actor);
 		if (!a_actor || !person || !person->Is(Registry::kCaptive)) {
 			return;
 		}
 		const bool dead = Forms::IsDeadState(a_actor);
+		// DOM_SlaveManager.ReleaseAlias (S 491-505): the slave cart, DOM_Core's actor-to-join and the sex join slots; then
+		// DoClear -> BeforeClear A 1219 / 1221: her trainees go back to their owner, she leaves her trainer. The port
+		// skipped all of it: the trainees of a released or dead trainer kept following her (19.12)
+		ActorAlias::ReleaseLinks(a_actor);
 		if (!dead) {
 			SetBehaviour(a_actor, Behaviour::None, "release");  // 5.2: behaviour do_nothing
 			if (auto* av = a_actor->AsActorValueOwner(); av && person->Is(Registry::kOriginals)) {
@@ -762,20 +900,16 @@ namespace CoD::Captivity
 				av->SetActorValue(RE::ActorValue::kMorality, person->morality);
 				av->SetActorValue(RE::ActorValue::kAggression, person->aggression >= 1.0f ? 1.0f : 0.0f);  // DoM's cap for a freed slave
 			}
-			Devices::OnRelease(a_actor);  // the gag / blindfold / plug / cuffs orders' items (A 1298 ExitCuffed)
-			TakeOff(a_actor, Cuffs());
-			TakeOff(a_actor, Gag());
-			TakeOff(a_actor, Blindfold());
-			Registry::Remove(a_actor, "DOMHasBlindfold");
-			if (Registry::In(a_actor, "DOMHasCuffsBack")) {
-				Registry::Remove(a_actor, "DOMHasCuffsBack");
-				Anim(a_actor, "OffsetStop");
-			}
-			CanMove(a_actor, true);
+			TakeOffRestraints(a_actor);
 			a_actor->AllowPCDialogue(true);
+		} else {
+			EndBehaviourOnDeath(a_actor);  // A 1228 behaviour = "dead"
 		}
 		if (!dead) {
-			Diary::NotifyRelease(a_actor);  // A 1313: DOM04.NotifyRelease (before the mind lets go)
+			// A 1313: DOM04.NotifyRelease (before the mind lets go). A ransom (DOM_SlaveManager 766) is noted as the
+			// ransom only. DoM bug, fixed: DoM noted it twice - NotifyReleaseRansom, then ReleaseOrDelete's NotifyRelease
+			// (SetMoodReleased had just made her a freed slave): two ledger entries and capture_ftimes + 2
+			a_ransomed ? Diary::NotifyReleaseRansom(a_actor) : Diary::NotifyRelease(a_actor);
 			Api::OnReleased(a_actor);       // A 1314 / 1322 / 1336: the "Released" mod event
 		}
 		Diary::OnReleased(a_actor, dead);  // A BeforeClear 1241: DOM04.CloseDiary
@@ -785,6 +919,7 @@ namespace CoD::Captivity
 			Mind::OnReleased(a_actor, a_freed);  // DOM_Actor.ReleaseOrDelete(is_freed): mind.SetMoodReleased, mind.BeforeClear
 		}
 		Clothes::OnRelease(a_actor);  // DOM_Actor.BeforeClear: EmptyInventoryBag, DOM_Equip.RestoreOutfit
+		Rest::ForgetHome(a_actor);    // A 1057 ClearValues: __hsh_home_cell = None (DOMActorHasHSHCell stays: A 1170 is commented out)
 		// DOM_Actor.ClearFactions (5.2); a corpse keeps its game state untouched except the registry-owned factions
 		for (const char* faction : { "DOMActorFaction", "DOMPlayerSlaveFaction", "DOMPlayerSlaverFaction", "DOMNotPlayerSlaveFaction", "DOMNotPlayerSlaverFaction",
 				 "DOMSlaveManagerFaction", "DOMActorExcludedFaction", "DOMActorExcludedDialogue", "DOMBeingCaptured", "DOMTobeComfortedFaction", "DOMFailedToFight",
@@ -814,12 +949,18 @@ namespace CoD::Captivity
 		}
 		person->roles.clear();
 		const float held = Registry::DaysPassed() - person->capturedDay;
-		person->flags &= ~static_cast<std::uint32_t>(Registry::kCaptive);
+		// kClothesInit too (fixed 18.12): it outlived the release, so a slave caught again skipped the clothes set-up of a
+		// new slave - no outfit swap (the release had restored hers), no armour order, weapons not put away
+		person->flags &= ~static_cast<std::uint32_t>(Registry::kCaptive | Registry::kClothesInit);
 		person->behaviour = Behaviour::None;
 		person->aliasQuest = 0;
 		person->aliasID = person->targetAliasID = -1;
 		person->pose.clear();
 		g_loaded.erase(a_actor->GetFormID());
+		// A 1198 BeforeClear: markers, friends and the alias state go now, at the release itself. The tick's sweep did it
+		// later, but it keeps a slaver's entry (its trainee list), so a slave promoted to slaver (SM 359-363: released,
+		// then recruited in the same call) kept her captive state for good (review 19.12)
+		ActorAlias::Forget(a_actor);
 		logger::info("captivity: {} {:08X} is no longer a captive ({}), held {:.2f} day(s){}", a_actor->GetDisplayFullName(), a_actor->GetFormID(), a_why ? a_why : "",
 			held, dead ? " - dead, the body was not touched" : "");
 	}
@@ -828,6 +969,11 @@ namespace CoD::Captivity
 	{
 		if (Registry::IsCaptive(a_actor)) {
 			Release(a_actor, "died");
+		} else if (Slavers::IsSlaver(a_actor)) {
+			// A 1892 DOM_Actor.OnDeath on a slaver alias: "<name> is dead", DOM01.ReleaseAlias(self) -> C 3095
+			// ReleaseSlaverAlias -> SM 414 ReleaseAlias. The port left a dead slaver in its slot (with its trainees)
+			Notify(std::string(a_actor->GetDisplayFullName()) + " is dead");
+			Slavers::Release(a_actor);
 		}
 	}
 
@@ -860,6 +1006,20 @@ namespace CoD::Captivity
 	void OnPostLoad()
 	{
 		g_loaded.clear();  // the next tick re-applies the hold and the pose of every loaded captive
+		// Steps that a load cuts in half (audit fix 19.12, R8): the delayed second half no longer runs after a load, so a
+		// save made inside the window would keep the first half for good. No such window survives a load:
+		// - the sack take-out hides the victim (SetAlpha 0) and shows her 1-3 s later (ActorSack / CoreKeys);
+		// - PostRape turns her dialogue off for ~3.5 s (Sex.cpp); a captive is always spoken to (ResetDialogue A 12089);
+		// - a bath marks DOMActionBathing until its chain ends; the chain itself (g_bathing) does not survive a load.
+		for (const auto id : Registry::Captives()) {
+			auto* actor = RE::TESForm::LookupByID<RE::Actor>(id);
+			if (!actor || Forms::IsDeadState(actor)) {
+				continue;
+			}
+			Pap(actor, "SetAlpha", 1.0f, false);
+			actor->AllowPCDialogue(true);
+			Registry::Remove(actor, "DOMActionBathing");
+		}
 	}
 
 	void Tick()
@@ -870,7 +1030,16 @@ namespace CoD::Captivity
 			return;
 		}
 		last = now;
-		for (const auto id : Registry::Captives()) {
+		// one beat per tick: it was counted per fleeing captive, so with two or more each got the pose at an uneven
+		// interval and one of three never
+		static int beat = 0;
+		const bool resend = ++beat % 3 == 0;
+		// the captives and the recruited slavers: a slaver's wait area (DOMWaitMode, A 6322 SetWaitMode) and a tied
+		// slaver's pose after a cell load are kept as a captive's
+		auto ids = Registry::Captives();
+		const auto slavers = Registry::SlaverIDs();
+		ids.insert(ids.end(), slavers.begin(), slavers.end());
+		for (const auto id : ids) {
 			auto*      actor = RE::TESForm::LookupByID<RE::Actor>(id);
 			auto*      person = Registry::Find(id);
 			const bool loaded = actor && actor->Is3DLoaded() && !Forms::IsDeadState(actor);
@@ -881,16 +1050,15 @@ namespace CoD::Captivity
 			WaitArea::Update(actor, person->behaviour == Behaviour::Sandbox, Registry::Rank(actor, "DOMWaitMode"));
 			if (g_loaded.insert(id).second) {
 				// 3D just came back (cell load, game load): the pose and the restraint are not kept by the engine
-				LeaveHomeScene(actor, person->homeQuests);
+				if (person->Is(Registry::kCaptive)) {  // a slaver keeps its own quest scenes (it was never taken from them)
+					LeaveHomeScene(actor, person->homeQuests);
+				}
 				if (Held(person->behaviour)) {
 					Hold(actor, person->pose);
 				}
 				actor->EvaluatePackage();
-			} else if (person->behaviour == Behaviour::Fleeing && !InDialogue(actor) && person->pose != kCollapsePose) {
-				static int beat = 0;
-				if (++beat % 3 == 0) {
-					Anim(actor, person->pose);  // DoM re-sends the capture pose on every update (2.9)
-				}
+			} else if (resend && person->behaviour == Behaviour::Fleeing && !InDialogue(actor) && person->pose != kCollapsePose) {
+				Anim(actor, person->pose);  // DoM re-sends the capture pose on every update (2.9)
 			}
 		}
 	}
@@ -899,6 +1067,8 @@ namespace CoD::Captivity
 	namespace
 	{
 		RE::Actor* Captive(RE::Actor* a_actor) { return Registry::IsCaptive(a_actor) ? a_actor : nullptr; }
+		// a captive or a recruited slaver (DOM_Core.GetActor C 2825 answers both): the DOM_Actor orders a slaver slot takes
+		RE::Actor* DomActor(RE::Actor* a_actor) { return Registry::IsCaptive(a_actor) || Registry::IsSlaver(a_actor) ? a_actor : nullptr; }
 
 		// DOM_Actor.InformIsCaptured (2.10): the first words to a new slave
 		void Inform(RE::Actor* a_actor)
@@ -967,13 +1137,13 @@ namespace CoD::Captivity
 				 "OnSubmissiveLolaStart", "OnSubmissiveLolaStartQuest", "OnSubmissiveLolaZapped" }) {
 			Shim::Quiet("DOM_PlayerAlias", name);
 		}
-		// DoM's inventory key (default O): the captive under the crosshair opens its inventory; with the modifier its
-		// bundle (K 532)
+		// DoM's inventory key (default O): the captive or slaver under the crosshair opens its inventory (K 6443
+		// isADOMActor); with the modifier its bundle (K 532; a slaver has none: Clothes::OpenBundle opens its inventory)
 		Input::Bind("inventorykey", [](bool a_modifier) {
 			auto* pick = RE::CrosshairPickData::GetSingleton();
 			auto  ref = pick ? pick->GetActiveTarget().get() : nullptr;
-			if (auto* actor = Captive(ref ? ref->As<RE::Actor>() : nullptr)) {
-				if (a_modifier) {
+			if (auto* actor = DomActor(ref ? ref->As<RE::Actor>() : nullptr)) {
+				if (a_modifier && Registry::IsCaptive(actor)) {
 					Clothes::OpenBundle(actor);
 				} else {
 					Pap(actor, "OpenInventory", true);
@@ -982,9 +1152,17 @@ namespace CoD::Captivity
 		});
 
 		// lookups the dialogue fragments start with
-		for (const char* name : { "GetActor", "GetSlave" }) {
-			Shim::On("DOM_Core", name, [](Shim::Call& a_call) { ReturnSlaveScript(a_call, a_call.Arg<RE::Actor*>(0)); });
-		}
+		Shim::On("DOM_Core", "GetSlave", [](Shim::Call& a_call) { ReturnSlaveScript(a_call, a_call.Arg<RE::Actor*>(0)); });
+		// C 2825 GetActor: a slave, else (C 2899-2904) a slaver of DOM01 - the thug dialogue (DOMThugLoadSlave,
+		// DOMThugListSlaves ...) and the trainer keys take their DOM_Actor from here. The port answered None for a slaver
+		Shim::On("DOM_Core", "GetActor", [](Shim::Call& a_call) {
+			auto* actor = a_call.Arg<RE::Actor*>(0);
+			if (!Registry::IsCaptive(actor) && Slavers::IsSlaver(actor)) {
+				a_call.ReturnScript(Slavers::Script(actor));
+				return;
+			}
+			ReturnSlaveScript(a_call, actor);
+		});
 		Shim::On("DOM_SlaveManager", "GetActor", [](Shim::Call& a_call) { ReturnSlaveScript(a_call, a_call.Arg<RE::Actor*>(0)); });
 		Shim::On("DOM_Core", "isASlave", [](Shim::Call& a_call) { a_call.Return(Registry::IsCaptive(a_call.Arg<RE::Actor*>(0))); });
 
@@ -1014,7 +1192,7 @@ namespace CoD::Captivity
 
 		// DOM_Actor.SetFollowMode / SetWaitMode (6304, 6322): how closely a slave follows, how far it strays while waiting
 		Shim::On("DOM_Actor", "SetFollowMode", [](Shim::Call& a_call) {
-			if (auto* actor = Captive(a_call.SelfActor())) {
+			if (auto* actor = DomActor(a_call.SelfActor())) {
 				static constexpr const char* text[] = { " will follow tightly", " will follow closely", " will follow from a short distance", " will follow from afar" };
 				const int mode = std::clamp(a_call.Arg<std::int32_t>(0), 0, 3);
 				Registry::SetRank(actor, "DOMFollowMode", mode);
@@ -1023,7 +1201,7 @@ namespace CoD::Captivity
 			}
 		});
 		Shim::On("DOM_Actor", "SetWaitMode", [](Shim::Call& a_call) {
-			if (auto* actor = Captive(a_call.SelfActor())) {
+			if (auto* actor = DomActor(a_call.SelfActor())) {
 				static constexpr const char* text[] = { " will stay around here", " will wait around here", " will busy around here", " will stroll around here",
 					" will wander around this place", " will roam around this place" };
 				const int mode = std::clamp(a_call.Arg<std::int32_t>(0), 0, 5);
@@ -1033,44 +1211,48 @@ namespace CoD::Captivity
 			}
 		});
 
-		// orders
-		// a recruited slaver in a slaver alias is no captive: its follow / wait / release orders go to the roster (Rest.h)
+		// orders: a captive's and a recruited slaver's alike - the thug dialogue (DOMThugOrderFollow / Wait, A 6365 / 6078)
+		// and the slaver menus reach the DOM_Actor of a slaver slot through DOM_Core.GetActor (C 2899), and DoM runs the
+		// same behaviour setter there. The port set the slaver's package ranks by hand (Slavers::Order, 19.12).
+		// A 6366 / 6995: EnterFollowPlayer and EnterFollow (through EnterFollowPlayerOrTrainer) do nothing to a slave on
+		// duty - "Follow me" does not take her off her post (audit 18.12 row 8)
 		Shim::On("DOM_Actor", "EnterFollowPlayer", [](Shim::Call& a_call) {
-			if (!Slavers::Order(a_call.SelfActor(), "follow")) {
-				SetBehaviour(Captive(a_call.SelfActor()), Behaviour::Follow, "order: follow");
+			if (auto* actor = DomActor(a_call.SelfActor()); actor && !ActorAlias::IsOnDuty(actor)) {
+				SetBehaviour(actor, Behaviour::Follow, "order: follow");
 			}
 		});
 		Shim::On("DOM_Actor", "EnterFollow", [](Shim::Call& a_call) {
-			if (!Slavers::Order(a_call.SelfActor(), "follow")) {
-				SetBehaviour(Captive(a_call.SelfActor()), Behaviour::Follow, "order: follow");
+			if (auto* actor = DomActor(a_call.SelfActor()); actor && !ActorAlias::IsOnDuty(actor)) {
+				SetBehaviour(actor, Behaviour::Follow, "order: follow");
 			}
 		});
-		Shim::On("DOM_Actor", "EnterWait", [](Shim::Call& a_call) {
-			if (!Slavers::Order(a_call.SelfActor(), "wait")) {
-				SetBehaviour(Captive(a_call.SelfActor()), Behaviour::Wait, "order: wait");
-			}
-		});
+		Shim::On("DOM_Actor", "EnterWait", [](Shim::Call& a_call) { SetBehaviour(DomActor(a_call.SelfActor()), Behaviour::Wait, "order: wait"); });
 		Shim::On("DOM_Actor", "EnterWaitSandbox", [](Shim::Call& a_call) {
-			if (!Slavers::Order(a_call.SelfActor(), "sandbox")) {
-				SetBehaviour(Captive(a_call.SelfActor()), Behaviour::Sandbox, "order: wait and keep busy");
-			}
+			SetBehaviour(DomActor(a_call.SelfActor()), Behaviour::Sandbox, "order: wait and keep busy");
 		});
+		// A 1296 ReleaseOrDelete: a slave is freed; on a slaver slot (DOMThugRelease) the slaver is dismissed - the mind's
+		// SetMoodReleased, then DOM01.ReleaseAlias (C 3032 -> 3095 -> SM 414)
 		Shim::On("DOM_Actor", "ReleaseOrDelete", [](Shim::Call& a_call) {
-			if (!Slavers::Order(a_call.SelfActor(), "release")) {
-				Release(Captive(a_call.SelfActor()), "freed in dialogue");
+			auto* actor = a_call.SelfActor();
+			if (!Registry::IsCaptive(actor) && Slavers::IsSlaver(actor)) {
+				Slavers::Dismiss(actor);
+				return;
 			}
+			Release(Captive(actor), "freed in dialogue");
 		});
-		Shim::On("DOM_Keys", "DOMDoFollowMe", [](Shim::Call& a_call) { SetBehaviour(Captive(a_call.Arg<RE::Actor*>(0)), Behaviour::Follow, "order: follow me"); });
-		Shim::On("DOM_Keys", "DOMDoWaitSandbox", [](Shim::Call& a_call) { SetBehaviour(Captive(a_call.Arg<RE::Actor*>(0)), Behaviour::Sandbox, "order: wait and keep busy"); });
-		Shim::On("DOM_Keys", "DOMDoStandStill", [](Shim::Call& a_call) { SetBehaviour(Captive(a_call.Arg<RE::Actor*>(0)), Behaviour::Wait, "order: stand still"); });
+		// K 4434 / 4497 / 4465: DOMCore.GetActor - a slave or a slaver
+		Shim::On("DOM_Keys", "DOMDoFollowMe", [](Shim::Call& a_call) { SetBehaviour(DomActor(a_call.Arg<RE::Actor*>(0)), Behaviour::Follow, "order: follow me"); });
+		Shim::On("DOM_Keys", "DOMDoWaitSandbox", [](Shim::Call& a_call) { SetBehaviour(DomActor(a_call.Arg<RE::Actor*>(0)), Behaviour::Sandbox, "order: wait and keep busy"); });
+		Shim::On("DOM_Keys", "DOMDoStandStill", [](Shim::Call& a_call) { SetBehaviour(DomActor(a_call.Arg<RE::Actor*>(0)), Behaviour::Wait, "order: stand still"); });
+		// K 6443 (DOMThugOpenInventory): isADOMActor - a slave or a slaver opens its inventory
 		Shim::On("DOM_Keys", "DOMDoOpenInventory", [](Shim::Call& a_call) {
-			if (auto* actor = Captive(a_call.Arg<RE::Actor*>(0))) {
+			if (auto* actor = DomActor(a_call.Arg<RE::Actor*>(0))) {
 				Pap(actor, "OpenInventory", true);
 			}
 		});
-		Shim::On("DOM_Keys", "DOMDoUntie", [](Shim::Call& a_call) { Untie(Captive(a_call.Arg<RE::Actor*>(0)), "order: untie"); });
-		Shim::On("DOM_Keys", "DOMTiedUpByIndex", [](Shim::Call& a_call) {
-			auto* actor = Captive(a_call.Arg<RE::Actor*>(0));
+		Shim::On("DOM_Keys", "DOMDoUntie", [](Shim::Call& a_call) { Untie(DomActor(a_call.Arg<RE::Actor*>(0)), "order: untie"); });
+		Shim::On("DOM_Keys", "DOMTiedUpByIndex", [](Shim::Call& a_call) {  // K 7759: GetActor - a slave or a slaver (A EnterTieUp)
+			auto* actor = DomActor(a_call.Arg<RE::Actor*>(0));
 			if (auto* person = Registry::Find(actor)) {
 				person->pose = PoseByIndex(a_call.Arg<std::int32_t>(1));
 				TieUp(actor, "order: tie up");
@@ -1363,7 +1545,7 @@ namespace CoD::Captivity
 			return;
 		}
 		auto* person = Registry::Find(a_actor);
-		const bool captive = person && person->Is(Registry::kCaptive);
+		const bool captive = person && (person->Is(Registry::kCaptive) || person->Is(Registry::kSlaver));
 		if (a_on) {
 			Wear(a_actor, Cuffs());
 			// as SetBehaviour (4.3): cuffed but walking = hands behind the back; a held captive keeps its pose
@@ -1393,7 +1575,7 @@ namespace CoD::Captivity
 
 	void SetFollowMode(RE::Actor* a_actor, int a_mode)
 	{
-		if (Registry::IsCaptive(a_actor)) {
+		if (Registry::IsCaptive(a_actor) || Registry::IsSlaver(a_actor)) {
 			Registry::SetRank(a_actor, "DOMFollowMode", std::clamp(a_mode, 0, 3));
 			a_actor->EvaluatePackage();
 		}
@@ -1401,7 +1583,7 @@ namespace CoD::Captivity
 
 	void SetWaitMode(RE::Actor* a_actor, int a_mode)
 	{
-		if (Registry::IsCaptive(a_actor)) {
+		if (Registry::IsCaptive(a_actor) || Registry::IsSlaver(a_actor)) {
 			Registry::SetRank(a_actor, "DOMWaitMode", std::clamp(a_mode, 0, 5));
 			a_actor->EvaluatePackage();
 		}
@@ -1417,7 +1599,7 @@ namespace CoD::Captivity
 	void Restrain(RE::Actor* a_actor, std::string_view a_poseList, int a_index, bool a_chained)
 	{
 		auto* person = Registry::Find(a_actor);
-		if (a_actor && person && person->Is(Registry::kCaptive)) {
+		if (a_actor && person && (person->Is(Registry::kCaptive) || person->Is(Registry::kSlaver))) {  // as TieUp (A 6834 EnterRestrained)
 			person->pose = PoseAt(a_poseList, a_index);
 			SetBehaviour(a_actor, a_chained ? Behaviour::Chained : Behaviour::Restrained, "order: restrain");
 		}
@@ -1446,7 +1628,15 @@ namespace CoD::Captivity
 
 	void SetExtension(const Extension& a_extension) { g_ext = a_extension; }
 
-	bool AnimationAllowed(RE::Actor* a_actor, std::string_view a_event) { return !g_animationVeto || g_animationVeto(a_actor, a_event); }
+	bool AnimationAllowed(RE::Actor* a_actor, std::string_view a_event)
+	{
+		// one owner (18.12): an actor Acheron has defeated plays Acheron's bleedout; CoD's poses (re-sent every 3 s to a
+		// cowering slave) and scenes would stand it up inside Acheron's defeat
+		if (Knockout::IsDefeated(a_actor)) {
+			return false;
+		}
+		return !g_animationVeto || g_animationVeto(a_actor, a_event);
+	}
 
 	void SetAnimationVeto(std::function<bool(RE::Actor*, std::string_view)> a_allowed) { g_animationVeto = std::move(a_allowed); }
 }

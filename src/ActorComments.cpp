@@ -242,6 +242,13 @@ namespace CoD::ActorAlias
 	}
 
 	// ============================================================================================ public / shared
+	void ChooseYellPain(RE::Actor* a_actor)  // A 12215
+	{
+		if (IsCaptive(a_actor)) {
+			YellPain(a_actor, Ensure(a_actor));
+		}
+	}
+
 	void Comment(RE::Actor* a_actor, std::string_view a_which, RE::Actor* a_target)
 	{
 		auto* m = MindOf(a_actor);
@@ -260,6 +267,15 @@ namespace CoD::ActorAlias
 			m->aa_Anim_CrossArms();
 		}
 		(void)a_target;
+	}
+
+	// DOM_Dialogue.Choose<X>Answer (D 674 ChooseAttackAnswer and its siblings): SayTopic on any actor, captive or not,
+	// then the shared answer block (D 676). Answers delayAnswer.
+	int DialogueAnswer(RE::Actor* a_actor, std::string_view a_which, bool a_respectful)
+	{
+		Say(a_actor, a_which, a_respectful);
+		g_answerGlobal = kDelayAnswerGlobal;
+		return kDelayAnswer;
 	}
 
 	void Answer(RE::Actor* a_actor, std::string_view a_which, RE::Actor* a_target)
@@ -295,7 +311,7 @@ namespace CoD::ActorAlias
 		if (a_slave.dialogueBlocked == 0 && !Gagged(a_actor) && Mind::RandomFloat() < 0.25f) {
 			Topic(a_actor, a_slave, RE::PlayerCharacter::GetSingleton());
 		}
-		if (!Registry::In(a_actor, "DOMIdleNotAllowed") && Mind::RandomFloat() < 0.05f) {
+		if (CanIdle(a_actor) && Mind::RandomFloat() < 0.05f) {  // A 7245 canIdle
 			m->ChooseIdle();
 		}
 		if (Registry::In(a_actor, "DOMIsNaked")) {
@@ -379,9 +395,7 @@ namespace CoD::ActorAlias
 			const std::string topic = line.topic;
 			const bool        split = line.mod >= 0.0f;
 			D(std::string("Choose") + line.which + "Answer", [topic, split](C& c) {
-				Say(c.Arg<RE::Actor*>(0), topic, split && c.Arg<bool>(2));
-				g_answerGlobal = kDelayAnswerGlobal;
-				c.Return(static_cast<std::int32_t>(kDelayAnswer));
+				c.Return(static_cast<std::int32_t>(DialogueAnswer(c.Arg<RE::Actor*>(0), topic, split && c.Arg<bool>(2))));
 			});
 		}
 		D("ChooseRandomTopic", [](C& c) {

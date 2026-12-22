@@ -91,7 +91,7 @@ namespace CoD::Struggle
 			});
 		}
 
-		void Finish(RE::FormID a_id, bool a_escaped, const char* a_why)
+		void Finish(RE::FormID a_id, Result a_result, const char* a_why)
 		{
 			Done done;
 			{
@@ -103,29 +103,34 @@ namespace CoD::Struggle
 				done = std::move(it->second.done);
 				g_running.erase(it);
 			}
-			auto* victim = RE::TESForm::LookupByID<RE::Actor>(a_id);
-			DOMFW::StruggleSound::Finish(victim, a_escaped);
-			if (victim && a_escaped && Settings::Bool("StruggleRearmOnEscape")) {
+			const bool escaped = a_result == Result::Escaped;
+			auto*      victim = RE::TESForm::LookupByID<RE::Actor>(a_id);
+			DOMFW::StruggleSound::Finish(victim, escaped);
+			if (victim && escaped && Settings::Bool("StruggleRearmOnEscape")) {
 				Rearm(victim);
 			}
 			// After the struggle's paired animation the player's legs stay bent (toes up, heel in the ground); no
 			// animation reset helps, a 3D rebuild does. Rebuilt at once (the end event comes from the Papyrus VM) the
 			// bend came back: the QTE mod still plays the player out of the pair after it sends the event. The same
 			// rebuild two seconds later fixed it in the owner's game (26.11, CoD 0.1.0). So: on the main thread, 2 s on.
-			auto ticks = std::make_shared<int>(0);
-			DOMFW::RunEvery(std::chrono::milliseconds(250), [ticks] {
-				if (++*ticks < 8) {
-					return true;
-				}
-				if (auto* player = RE::PlayerCharacter::GetSingleton(); player && player->Get3D()) {
-					player->Update3DModel();
-					logger::info("struggle: player's 3D rebuilt 2 s after the struggle (bent legs)");
-				}
-				return false;
-			});
-			logger::info("struggle: {} {:08X} {} ({})", victim ? victim->GetName() : "?", a_id, a_escaped ? "broke free" : "overpowered", a_why);
+			// Not when the QTE gave no answer: the capture scene follows at once, and a rebuild inside it would break it.
+			if (a_result != Result::NotPlayed) {
+				auto ticks = std::make_shared<int>(0);
+				DOMFW::RunEvery(std::chrono::milliseconds(250), [ticks] {
+					if (++*ticks < 8) {
+						return true;
+					}
+					if (auto* player = RE::PlayerCharacter::GetSingleton(); player && player->Get3D()) {
+						player->Update3DModel();
+						logger::info("struggle: player's 3D rebuilt 2 s after the struggle (bent legs)");
+					}
+					return false;
+				});
+			}
+			logger::info("struggle: {} {:08X} {} ({})", victim ? victim->GetName() : "?", a_id,
+				escaped ? "broke free" : a_result == Result::Overpowered ? "overpowered" : "no struggle", a_why);
 			if (done) {
-				done(victim, a_escaped);
+				done(victim, a_result);
 			}
 		}
 	}
@@ -212,8 +217,9 @@ namespace CoD::Struggle
 		const bool ok = Vm::CallMethod(g_quest, "AELStruggle", "MakeStruggle",
 			Vm::OnResult([id](RE::BSScript::Variable a_result) {
 				if (!(a_result.IsBool() && a_result.GetBool())) {
-					// the QTE could not start (no free slot, actor busy): the capture goes on without it
-					SKSE::GetTaskInterface()->AddTask([id] { Finish(id, false, "the QTE did not start"); });
+					// the QTE could not start (no free slot, actor busy): no struggle was played - the capture goes on as one
+					// without the QTE (with its scene), not as a won struggle (audit 17)
+					SKSE::GetTaskInterface()->AddTask([id] { Finish(id, Result::NotPlayed, "the QTE did not start"); });
 				}
 			}),
 			std::move(aggressor), std::move(victim), RE::BSFixedString(kEvent), static_cast<float>(difficulty), 0.0f);
@@ -237,7 +243,9 @@ namespace CoD::Struggle
 				expired = std::chrono::steady_clock::now() - it->second.since > std::chrono::seconds(90);
 			}
 			if (expired) {
-				Finish(id, false, "no answer from the QTE in 90 s");
+				// no answer decides nothing: DoM took the victim once isOverwhelmed said so (K 10664 -> 10728), the QTE is
+				// ours on top of that roll - so the capture goes on as DoM's (scene, then capture), as when it did not start
+				Finish(id, Result::NotPlayed, "no answer from the QTE in 90 s");
 				return false;
 			}
 			return true;
@@ -248,7 +256,7 @@ namespace CoD::Struggle
 	void Ended(RE::Actor* a_victim, bool a_escaped)
 	{
 		if (a_victim) {
-			Finish(a_victim->GetFormID(), a_escaped, "QTE");
+			Finish(a_victim->GetFormID(), a_escaped ? Result::Escaped : Result::Overpowered, "QTE");
 		}
 	}
 

@@ -1,4 +1,4 @@
-# DOM Chains of Dominion 0.9.1 (beta)
+# DOM Chains of Dominion 0.9.2 (beta)
 
 Diary of Mine 8.5.6f on one native SKSE plugin. All of Diary of Mine's content - dialogue, voice, AI packages,
 items, animations - is kept as it is; the work its Papyrus scripts did (4931 functions: capture, slaves, minds and
@@ -35,9 +35,11 @@ Keys (changeable in the settings): abduction H, slave inventory O.
 
 ## Recommended
 
+- Home Sweet Home NG (a home, cells and a camp for your captives)
 - SkyUI and UIExtensions (order wheels; without UIExtensions they fall back to message boxes)
 - Flash Games - Struggling QTE (a conscious victim struggles)
 - Baka Motion Data Pack (a victim taken from behind or asleep falls to the ground)
+- Inventory Interface Information Injector (the slap's own icon and type in the inventory)
 - Diary of Mine High-Res VoicePack with its additional file "Voice Gaps" (dwemermods.com/mods/5445) - in Diary
   of Mine itself almost every line is silent
 - SexLab P+ or OStim Standalone (sex scenes), ZaZ Animation Pack and Devious Devices (gags, restraints),
@@ -60,6 +62,33 @@ Not included from the original archive: Diary of Mine's script sources (they do 
 the Paradise Halls and Fellglow camp plugins, and Diary of Mine's copy of the SlaveTats menu script.
 
 ## Changes
+
+0.9.2
+- Acheron: one owner at a time. A defeated NPC belongs to Acheron's Hunter's Pride menu; once you pick Enslave or
+  Tie Up there, Chains of Dominion raises the victim and takes over. No second menu on top, no captive stuck in
+  Acheron's state, and a slave or bound captive that Acheron defeats again is taken back at once.
+- A fresh captive no longer turns hostile or refuses to talk: combat and alarm are cleared the way Diary of Mine does
+  it, also after the captive puts the weapon away. A captive's relationship never drops to "enemy".
+- Fixed a crash when a captive was undressed right after the capture (bow or other weapon in hand).
+- "Sex" in the slave panel starts the scene again. If SexLab P+ cannot start a punishment scene, the punishment is
+  cancelled instead of counting as done.
+- The leash: following on it works; the wrong-number-of-arguments Papyrus error is gone.
+- Your weapon is put away before every paired animation, so you no longer end a scene with a dead weapon in hand.
+- Bound arms rule out poses that need free hands (covering up, cowering, dancing and so on). Poses made for bound
+  slaves stay.
+- "Walk on all fours" and the bound-hands walking sets play again.
+- Undressing: light armour pieces (bikini tops, thongs) come off; clothing words are matched without upper / lower case.
+- Slavers work completely: every order of the dialogue and the keys, their trainees, the slave cart, dismissal and
+  death.
+- Home Sweet Home NG: a slave or slaver can guard its camp, slavers bring trainees to its cells, and you can escort.
+- With GSPoses installed, pose lists use its poses first; without it those entries are skipped instead of doing nothing.
+- Kimli no longer lies on the ground without a panel after she is enslaved, and she has clothes to wear.
+- Diary of Mine fix: slaps, whips and canes leave marks on Kimli too - she was the only NPC flagged "doesn't bleed".
+- "Slap with hand" is an open-hand slap now: slap attacks, raising and lowering the hand instead of drawing and
+  sheathing a sword, in first and third person (Open Animation Replacer). It is equipped silently, and with
+  Inventory Interface Information Injector it shows as "Slap" with its own open-hand icon instead of a sword.
+  The inventory preview shows an open hand (tiny in the actual hand, so nothing is seen there).
+- C API version 2 (tells other plugins whether an actor belongs to Chains of Dominion).
 
 0.9.1
 - Crash fix: abduction with True Directional Movement older than 2.2.7 crashed the game. The target lock is now
@@ -96,12 +125,10 @@ the Paradise Halls and Fellglow camp plugins, and Diary of Mine's copy of the Sl
 - A C API for other SKSE plugins (Diary of Mine faction ranks), for add-ons.
 - The plugin reports its real version in the SKSE log.
 
-## Known issues (0.9.1)
+## Known issues (0.9.2)
 
 - Without powerofthree's Tweaks the plugin cannot find three factions and the voice types by name: followers are
   not recognised, the "in a SexLab scene" check does not work, and struggle sounds use the common set. Install Tweaks.
-- Leash Framework: putting a slave on a leash logs a Papyrus error (wrong number of arguments); following on the
-  leash may not work.
 - Without Baka Motion Data Pack a victim taken from behind or asleep stays standing.
 - In the back-choke punishment the two actors can stand too far apart.
 - A harmless Papyrus error from SkyUI's load-game alias on Diary of Mine's quest appears on every load.
@@ -112,6 +139,11 @@ the Paradise Halls and Fellglow camp plugins, and Diary of Mine's copy of the Sl
 - `Scripts\*.pex` - replace Diary of Mine's scripts with the same names
 - `Interface\ChainsOfDominion\icons\*.png`, `SKSE\Plugins\Fonts\Cinzel-SemiBold.ttf` (SIL Open Font License)
 - `meshes\actors\character\animations\OpenAnimationReplacer\ChainsOfDominion_Modesty\` - modesty animations
+- `meshes\actors\character\animations\OpenAnimationReplacer\ChainsOfDominion_Slap\` and the same under
+  `_1stperson` - slap animations
+- `SKSE\Plugins\InventoryInjector\DiaryOfMine.json`, `Interface\ChainsOfDominion\slap_icon.swf` - the
+  slap's inventory icon and type
+- `meshes\ChainsOfDominion\SlapPalm.nif` - the slap's inventory preview model (Skyrim's own hand mesh)
 - `textures\actors\character\slavetats\` (`ChainsOfDominion.json`, `CoDRedEyes`) - red eyes for SlaveTats
 - `Interface\Acheron\cod_*.dds` - icons of the Acheron options
 - Your settings: `SKSE\Plugins\ChainsOfDominion\Settings.user.json` (written by the game)
@@ -126,3 +158,6 @@ Modesty animations (a naked or topless slave covers herself while standing, walk
 Kahvipannu84's Dynamic Feminine Female Modesty Animations, based on Gunslicer's animations - used with permission.
 The conditions are this mod's own: they work with or without Dynamic Modesty installed, and need Open Animation
 Replacer.
+
+Slap animations: eagleclaw76's Smackdown - A Slap Mod, with slap attacks by alanovichromanov from Feral - used with
+permission.

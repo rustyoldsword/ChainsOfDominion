@@ -5,7 +5,7 @@ includes("lib/CommonLibSSE-NG")
 add_requires("nlohmann_json v3.12.0")
 
 set_project("ChainsOfDominion")
-set_version("0.9.1")
+set_version("0.9.2")
 set_license("MIT")
 set_languages("c++23")
 set_warnings("allextra")

@@ -5,6 +5,7 @@
 #include "Bathing.h"
 #include "Captivity.h"
 #include "Clothes.h"
+#include "CoreFamily.h"
 #include "Devices.h"
 #include "Diary.h"
 #include "Forms.h"
@@ -33,6 +34,13 @@ namespace CoD::Rest::Detail
 		{
 			auto* a = c.SelfActor();
 			return IsCaptive(a) ? a : nullptr;
+		}
+		// a captive or a recruited slaver: the trainer's functions, the hug and the magic effects run on DOM01's slaver
+		// slots as on a slave slot (DOM_Actor has no is_slave gate there)
+		RE::Actor* SelfDom(C& c)
+		{
+			auto* a = c.SelfActor();
+			return IsDomActor(a) ? a : nullptr;
 		}
 
 		RE::Actor* Sender(C& c) { return c.Arg<RE::Actor*>(0) ? c.Arg<RE::Actor*>(0) : Player(); }
@@ -87,7 +95,15 @@ namespace CoD::Rest::Detail
 			}
 			const char* name = a_kind == 0 ? "pa_DOMSleeper" : "pa_DOMOverwhelm";
 			if (auto* idle = Forms::PropAs<RE::TESIdleForm>("DOM_Keys", name); idle && Animations::Allowed(a_victim, name) && Animations::Allowed(a_abductor, name)) {
-				Pap(a_victim, "PlayIdleWithTarget", idle, static_cast<RE::TESObjectREFR*>(a_abductor));
+				const auto victim = a_victim->GetHandle();
+				const auto abductor = a_abductor->GetHandle();
+				Util::AfterSheathe(a_abductor, name, [victim, abductor, idle] {  // the captor's weapon away first (18.12)
+					auto v = victim.get();
+					auto a = abductor.get();
+					if (v && a) {
+						Pap(v.get(), "PlayIdleWithTarget", idle, static_cast<RE::TESObjectREFR*>(a.get()));
+					}
+				});
 			}
 		}
 
@@ -99,7 +115,15 @@ namespace CoD::Rest::Detail
 			Calm(a_actor);
 			Calm(a_hugger);
 			if (auto* idle = Forms::PropAs<RE::TESIdleForm>("DOM_Core", "pa_HugA"); idle && Animations::Allowed(a_actor, "pa_HugA") && Animations::Allowed(a_hugger, "pa_HugA")) {
-				Pap(a_actor, "PlayIdleWithTarget", idle, static_cast<RE::TESObjectREFR*>(a_hugger));
+				const auto actor = a_actor->GetHandle();
+				const auto hugger = a_hugger->GetHandle();
+				Util::AfterSheathe(a_hugger, "pa_HugA", [actor, hugger, idle] {  // the hugger's weapon away first (18.12)
+					auto a = actor.get();
+					auto h = hugger.get();
+					if (a && h) {
+						Pap(a.get(), "PlayIdleWithTarget", idle, static_cast<RE::TESObjectREFR*>(h.get()));
+					}
+				});
 			}
 		}
 
@@ -193,11 +217,16 @@ namespace CoD::Rest::Detail
 	}
 
 	bool OrderFor(RE::Actor* a_actor, RE::Actor* a_sender, const std::string& o, const std::string& a_type);
+
+	// DoM's partner is a variable of the alias script, read back from the save it was set in; this map is not saved and
+	// held the partners of the game before the load (its FormIDs may be other actors here). The paired scenes it served
+	// end with every load (Animator::OnGame), so the new game starts with none (audit 17).
+	void OnGameRoutes() { g_partner.clear(); }
 }
 
 namespace CoD::Rest
 {
-	void Hug(RE::Actor* a_slave, RE::Actor* a_hugger) { Detail::Hug(ActorAlias::IsCaptive(a_slave) ? a_slave : nullptr, a_hugger); }
+	void Hug(RE::Actor* a_slave, RE::Actor* a_hugger) { Detail::Hug(ActorAlias::IsDomActor(a_slave) ? a_slave : nullptr, a_hugger); }
 }
 
 namespace CoD::ActorAlias
@@ -205,6 +234,22 @@ namespace CoD::ActorAlias
 	bool RestOrder(RE::Actor* a_actor, RE::Actor* a_sender, const std::string& a_order, const std::string& a_type, bool)
 	{
 		return Rest::Detail::OrderFor(a_actor, a_sender, a_order, a_type);
+	}
+
+	bool IsGroupOrder(RE::Actor* a_actor)
+	{
+		auto  object = Rest::Detail::ActorScript(a_actor);
+		auto* flag = object ? object->GetProperty("is_group_order") : nullptr;
+		return flag && flag->IsBool() && flag->GetBool();
+	}
+
+	void EndGroupOrder(RE::Actor* a_actor)
+	{
+		auto  object = Rest::Detail::ActorScript(a_actor);
+		auto* flag = object ? object->GetProperty("is_group_order") : nullptr;
+		if (flag && flag->IsBool() && flag->GetBool()) {
+			flag->SetBool(false);
+		}
 	}
 }
 
@@ -268,8 +313,8 @@ namespace CoD::Rest::Detail
 		} else if (o == "StripArmor" || o == "StripWeapons") {
 			CallActorScript(a_actor, o == "StripArmor" ? "StripMaybeDropArmor" : "StripMaybeDropWeapons", sender);
 		} else if (o == "SetTrainer") {
-			if (a_sender && IsCaptive(a_sender)) {
-				TrainerOf(a_actor, a_sender);  // A 3592: the sender is the trainer
+			if (a_sender && CanTrain(a_sender)) {
+				TrainerOf(a_actor, a_sender);  // A 3592: the sender is the trainer (a slave master or a slaver)
 			}
 		} else if (o == "InBag") {
 			Sack::PutIn(a_actor, sender, true, false);
@@ -278,7 +323,9 @@ namespace CoD::Rest::Detail
 		} else if (o == "GatherBag") {
 			Sack::PickUp(sender, Sack::SackOf(a_actor));
 		} else if (o == "DrinkThis") {
-			Drinks::Interact(a_actor, sender, a_type == "alcohol" || a_type == "narcotic" ? a_type : "");
+			// A 2426 -> A 3078 OnOrderDrinkThis. The port sent the order to the dialogue's Interact_Drink, whose alcohol
+			// branch opens the gift menu (once per slave of a group order) and never asked is_group_order (A 9105)
+			OnOrderDrinkThis(a_actor, sender, a_type);
 		} else {
 			return false;
 		}
@@ -411,8 +458,8 @@ namespace CoD::Rest::Detail
 				 std::pair{ "SendOrderAnimateAbductionFloor", 2 } }) {
 			A(name, [kind](C& c) { Abduction(c.SelfActor(), c.Arg<RE::Actor*>(0), kind); });
 		}
-		A("Anim_GetHug", [](C& c) { Hug(SelfCaptive(c), c.Arg<RE::Actor*>(0)); });
-		A("Anim_GetPlayerHug", [](C& c) { Hug(SelfCaptive(c), Player()); });
+		A("Anim_GetHug", [](C& c) { Hug(SelfDom(c), c.Arg<RE::Actor*>(0)); });
+		A("Anim_GetPlayerHug", [](C& c) { Hug(SelfDom(c), Player()); });
 		A("Anim_Strip", [](C& c) { AnimStrip(SelfCaptive(c)); });
 		A("SendOrderAnimateStrip", [](C& c) { AnimStrip(SelfCaptive(c)); });
 		A("Anim_DressUp", [](C& c) { if (auto* a = SelfCaptive(c)) { AnimDressUp(a, c.Arg<bool>(0)); } });
@@ -447,9 +494,9 @@ namespace CoD::Rest::Detail
 			"ReceiveOralKiss", "ReceiveSensualKiss", "ReceiveVaginalKiss" });
 
 		// --- the magic effects (DOMMagicLustEffect, ...Mood, ...Persona*, ...Subjugation, ...VirginRestore: A 17599-17680)
-		A("Alter_Mood", [](C& c) { if (auto* m = MindOf(SelfCaptive(c))) { m->set_mood(c.Arg<std::string>(0)); } });
+		A("Alter_Mood", [](C& c) { if (auto* m = MindOf(SelfDom(c))) { m->set_mood(c.Arg<std::string>(0)); } });
 		A("Alter_Lust", [](C& c) {
-			auto* a = SelfCaptive(c);
+			auto* a = SelfDom(c);
 			auto* m = MindOf(a);
 			if (!m) {
 				return;
@@ -462,7 +509,7 @@ namespace CoD::Rest::Detail
 			                                                                                                     "Lust spell has no effect on " + name);
 		});
 		A("Alter_Persona", [](C& c) {
-			auto* a = SelfCaptive(c);
+			auto* a = SelfDom(c);
 			auto* m = MindOf(a);
 			if (!m) {
 				return;
@@ -474,7 +521,7 @@ namespace CoD::Rest::Detail
 			                                                                                                  "Persona spell has no effect on " + name + "'s personna");
 		});
 		A("Alter_Training", [](C& c) {
-			auto* a = SelfCaptive(c);
+			auto* a = SelfDom(c);
 			auto* m = MindOf(a);
 			if (!m) {
 				return;
@@ -486,14 +533,14 @@ namespace CoD::Rest::Detail
 			                                 sub < 100.0f ? " looks down in submission" : " looks down in total submission"));
 		});
 		A("Alter_Virginity", [](C& c) {
-			auto* a = SelfCaptive(c);
+			auto* a = SelfDom(c);
 			if (auto* m = MindOf(a)) {
 				m->RecoverVirginity();
 				m->SendNotificationAbuse(ActorName(a) + "'s cheeks went red for a short while");
 			}
 		});
 		A("Restore_Persona", [](C& c) {
-			auto* a = SelfCaptive(c);
+			auto* a = SelfDom(c);
 			if (auto* m = MindOf(a)) {
 				m->RestorePersonality();
 				m->SendNotificationAbuse(ActorName(a) + "'s eyes blink for a short while");
@@ -503,7 +550,7 @@ namespace CoD::Rest::Detail
 		// --- trainees and trainers (A 11011-11950, 20553-22660) ---
 		A("AddTrainer", [](C& c) { if (auto* a = SelfCaptive(c)) { TrainerOf(a, ScriptActor(c, 0)); } });
 		A("AddTraineeToArray", [](C& c) {
-			auto* a = SelfCaptive(c);
+			auto* a = SelfDom(c);
 			auto* t = ScriptActor(c, 0);
 			if (a && t) {
 				TrainerOf(t, a);
@@ -539,43 +586,39 @@ namespace CoD::Rest::Detail
 			}
 		});
 		A("ChainTrainee", [](C& c) {  // A 11895
-			auto* a = SelfCaptive(c);
+			auto* a = SelfDom(c);
 			auto* t = ScriptActor(c, 0);
 			if (a && t && IsCaptive(t)) {
 				Notify(a, ActorName(a) + " chains " + ActorName(t));
 				Captivity::Restrain(t, "DOMTiedUpChained", 0, true);
 			}
 		});
-		A("ChainTrainees", [](C& c) {  // A 11771
-			auto* a = SelfCaptive(c);
-			const auto* s = Find(a);
-			for (const auto id : s ? s->trainees : std::vector<RE::FormID>{}) {
-				if (auto* t = ActorOf(id); t && IsCaptive(t) && CanMove(t)) {
-					Captivity::Restrain(t, "DOMTiedUpChained", 0, true);
-				}
-			}
-			if (auto* m = MindOf(a)) {
-				m->CheckAndRegisterKink(106, 1.0f);  // A 11782
+		// A 11771, for a captive trainer or a slaver (DOM_Keys.DOMDoChainTrainees K 10211). Port bug, fixed: the kink was
+		// 106 "objectifying slaves"; DoM registers 103 "tying-up slaves" (A 11783) - SecureTraineesOf does
+		A("ChainTrainees", [](C& c) {
+			if (auto* a = c.SelfActor(); CanTrain(a)) {
+				SecureTraineesOf(a, 2);
 			}
 		});
 		A("RestrainTrainee", [](C& c) { if (auto* t = ScriptActor(c, 0); t && IsCaptive(t)) { Captivity::TieUp(t, "restrained by the trainer"); } });
 		A("SecureTrainee", [](C& c) { if (auto* t = ScriptActor(c, 0); t && IsCaptive(t)) { Captivity::TieUp(t, "secured by the trainer"); } });
-		A("RestrainTraineeInFurniture", [](C& c) { if (auto* a = SelfCaptive(c)) { SecureTraineesOf(a, true); } });
-		A("PoseOrRestrainTrainees", [](C& c) { if (auto* a = SelfCaptive(c)) { SecureTraineesOf(a, false); } });
-		A("DanceTrainee", [](C& c) { auto* a = SelfCaptive(c); if (auto* t = ScriptActor(c, 0); a && t) { PoseOrder(t, a, "DoDance"); } });
-		A("DisplayTrainee", [](C& c) { auto* a = SelfCaptive(c); if (auto* t = ScriptActor(c, 0); a && t) { PoseOrder(t, a, "DoSubmissive"); } });
-		A("PoseTrainee", [](C& c) { auto* a = SelfCaptive(c); if (auto* t = ScriptActor(c, 0); a && t) { PoseOrder(t, a, "DoPose"); } });
+		A("RestrainTraineeInFurniture", [](C& c) { if (auto* a = SelfDom(c)) { SecureTraineesOf(a, 1); } });
+		A("PoseOrRestrainTrainees", [](C& c) { if (auto* a = SelfDom(c)) { SecureTraineesOf(a, 0); } });
+		A("DanceTrainee", [](C& c) { auto* a = SelfDom(c); if (auto* t = ScriptActor(c, 0); a && t) { PoseOrder(t, a, "DoDance"); } });
+		A("DisplayTrainee", [](C& c) { auto* a = SelfDom(c); if (auto* t = ScriptActor(c, 0); a && t) { PoseOrder(t, a, "DoSubmissive"); } });
+		A("PoseTrainee", [](C& c) { auto* a = SelfDom(c); if (auto* t = ScriptActor(c, 0); a && t) { PoseOrder(t, a, "DoPose"); } });
 		A("MasturbateTrainee", [](C& c) { if (auto* t = ScriptActor(c, 0); t && IsCaptive(t)) { PanelMasturbate(t, 1); } });
-		A("MasturbateTrainees", [](C& c) {
-			const auto* s = Find(SelfCaptive(c));
+		A("MasturbateTrainees", [](C& c) {  // A 11669, a captive trainer or a slaver (K 10178 on the trainer abuse menu)
+			auto*       a = c.SelfActor();
+			const auto* s = CanTrain(a) ? Find(a) : nullptr;
 			for (const auto id : s ? s->trainees : std::vector<RE::FormID>{}) {
 				if (auto* t = ActorOf(id); t && IsCaptive(t) && CanMove(t)) {
 					PanelMasturbate(t, 1);
 				}
 			}
 		});
-		A("EnterPunishing", [](C& c) {  // A 6280 (DOMThugSlavePunish)
-			auto* a = SelfCaptive(c);
+		A("EnterPunishing", [](C& c) {  // A 6280 (DOMThugSlavePunish): a slave master's or a recruited slaver's order
+			auto* a = SelfDom(c);
 			if (!a) {
 				return;
 			}
@@ -586,7 +629,7 @@ namespace CoD::Rest::Detail
 			Enter(a, State::Punishing, "order: punish the slaves");
 		});
 		A("StartPunishmentOn", [](C& c) {  // A 12989: the trainer punishes a trainee, if she obeys
-			auto* a = SelfCaptive(c);
+			auto* a = SelfDom(c);
 			auto* m = MindOf(a);
 			auto* victim = ScriptActor(c, 0);
 			if (!m || !victim || victim == a || Registry::In(a, "DOMHasRestrains")) {
@@ -606,9 +649,10 @@ namespace CoD::Rest::Detail
 		Q({ "SetActorBusy", "SetActorReady", "SetMindBusy", "SetMindReady", "ClearFactions", "ClearValues", "DoClear", "DoDeleteActor", "ReCheck", "SetInitialBehaviour",
 			"SetBehaviourByFaction", "StartBehaviour", "EndBehaviour", "SetPrevPoseState", "SetSandboxStatus", "UpdateLocation", "HandleDirtOnUpdate" });
 		A("CheckUniqueIsClone", [](C& c) { c.Return(false); });  // A 1356: this port never clones an NPC
-		A("SetProperties", [](C& c) {  // A 901 (other mods' scripts called it): a captive here is always a player-owned slave
-			if (!c.Arg<bool>(0) || !c.Arg<bool>(1)) {
-				logger::info("actor alias: SetProperties(isSlave {}, playerOwned {}) on {:08X} - only player-owned slaves exist here", c.Arg<bool>(0), c.Arg<bool>(1),
+		A("SetProperties", [](C& c) {  // A 901 (other mods' scripts called it): a captive is a player-owned slave, a slaver
+			// slot's actor a player-owned slaver - both set at capture / recruit (Captivity, RestSlavers Adopt)
+			if (!c.Arg<bool>(1)) {
+				logger::info("actor alias: SetProperties(isSlave {}, playerOwned {}) on {:08X} - only the player's slaves and slavers exist here", c.Arg<bool>(0), c.Arg<bool>(1),
 					c.SelfActor() ? c.SelfActor()->GetFormID() : 0);
 			}
 		});
@@ -626,17 +670,29 @@ namespace CoD::Rest::Detail
 				Forms::SetFaction(a, f, -1);
 			}
 		});
-		A("CleanFactions", [](C& c) {  // A 9480 (DOMSlaveReclean): crime faction off, DoM's victim flags cleared
+		A("CleanFactions", [](C& c) {  // A 9480 (DOMSlaveReclean)
 			auto* a = c.Arg<RE::Actor*>(0) ? c.Arg<RE::Actor*>(0) : SelfCaptive(c);
 			if (!a || !IsCaptive(a)) {
 				return;
 			}
-			TurnOffCrime(a);
+			CoreFamily::RecleanFactions(a);  // A 9483-9488: save the DoM factions, full cleaning, strip, restore
 			for (const char* f : { "DOMNoCleanFaction", "DOMNoCleanCrimeFaction", "DOMActorRivalIsVictim", "DOMActorFriendIsVictim", "DOMActorIsVictim" }) {
-				Registry::Remove(a, f);
+				Registry::Remove(a, f);  // A 9489-9493
 			}
-			Pap(a, "IgnoreFriendlyHits", true);
-			logger::info("actor alias: {} {:08X} factions cleaned (crime faction off)", ActorName(a), a->GetFormID());
+			Pap(a, "IgnoreFriendlyHits", true);  // A 9494
+			// Deviation: DoM's strip (A 9487) also took the vanilla factions the capture gives a slave (DunPlayerAllyFaction,
+			// dunPrisonerFaction, ... A 9470-9472) until the next mood change put some back; a recleaned slave was no
+			// longer the player's ally. The capture's set (Captivity) is given back at once.
+			for (const char* name : { "DunPlayerAllyFaction", "BardAudienceExcludedFaction", "WINeverFillAliasesFaction", "dunPrisonerFaction" }) {
+				if (auto* f = Forms::Get<RE::TESFaction>(name); f && !Forms::InFaction(a, f)) {
+					Forms::SetFaction(a, f, 0);
+				}
+			}
+			// the origCrimeFaction (person.crimeFaction) stays, as in DoM (A 9480 does not reset it)
+			// DoM's RemoveFromAllFactions (A 9487) took DOMPlayerEnemyFaction off for real; here it lives in the registry and
+			// Registry::Project put it straight back - the reclean must still calm a hostile slave (as the port did before)
+			TurnOffCrime(a);
+			logger::info("actor alias: {} {:08X} factions recleaned", ActorName(a), a->GetFormID());
 		});
 		A("GetGenderbyString", [](C& c) {  // A 836
 			auto* m = MindOf(c.SelfActor());

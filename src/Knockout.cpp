@@ -33,13 +33,13 @@ namespace CoD::Knockout
 			g_acheron ? "found" : "not installed");
 	}
 
+	// Acheron's own test (its AcheronInteraction perk shows the Hunter's Pride panel on it): the AcheronDefeated keyword on
+	// a living actor. Acheron never sets the bleedout life state (it plays BleedoutStart and sets kNoBleedoutRecovery), so
+	// the old "life state == bleedout" test missed a defeat: the key took the actor and the panel stayed (18.12, proven
+	// on a spawn: Acheron.IsDefeated true, keyword true, IsBleedingOut false)
 	bool IsDefeated(RE::Actor* a_actor)
 	{
-		const auto* state = a_actor ? a_actor->AsActorState() : nullptr;
-		if (!g_acheron || !state || state->GetLifeState() != RE::ACTOR_LIFE_STATE::kBleedout) {
-			return false;
-		}
-		return a_actor->HasKeyword(g_defeated) || a_actor->GetActorRuntimeData().boolFlags.all(RE::Actor::BOOL_FLAGS::kNoBleedoutRecovery);
+		return g_acheron && a_actor && !Forms::IsDeadState(a_actor) && a_actor->HasKeyword(g_defeated);
 	}
 
 	bool IsKnockedOut(RE::Actor* a_actor)
@@ -73,7 +73,8 @@ namespace CoD::Knockout
 	bool IsGettingUp(RE::Actor* a_actor)
 	{
 		const auto* state = a_actor ? a_actor->AsActorState() : nullptr;
-		return state && (state->GetLifeState() != RE::ACTOR_LIFE_STATE::kAlive || a_actor->IsInRagdollState() ||
+		// Acheron's rescue is a queued Papyrus call: until it has run the actor is still Acheron's (keyword, panel)
+		return state && (IsDefeated(a_actor) || state->GetLifeState() != RE::ACTOR_LIFE_STATE::kAlive || a_actor->IsInRagdollState() ||
 							state->actorState1.knockState != RE::KNOCK_STATE_ENUM::kNormal);
 	}
 
@@ -98,10 +99,50 @@ namespace CoD::Knockout
 		logger::info("knockout menu: choice {} on {} {:08X}", static_cast<int>(a_choice), a_target->GetDisplayFullName(), a_target->GetFormID());
 		switch (a_choice) {
 		case Choice::Enslave:
+			// one of our own slaves defeated again (by soldiers, by a punishment blow): she is helped up, not refused and
+			// left in the defeat (18.12)
+			if (Registry::IsCaptive(a_target)) {
+				if (IsDefeated(a_target)) {
+					Wake(a_target);
+					Notify(std::string(a_target->GetDisplayFullName()) + " is already your slave - you help them up");
+					return true;
+				}
+				Notify("Can not abduct a slave or slaver");
+				return false;
+			}
 			if (Registry::In(a_target, "DOMActionTied")) {
 				return Captivity::EnslaveTied(a_target);
 			}
-			return Capture::Try(a_target);
+			if (IsDefeated(a_target)) {
+				// one owner (18.12): Acheron hands the victim over first (RescueActor, still pacified, its panel gone),
+				// then the capture scene plays on an actor nobody else holds. Until then the floor scene played on
+				// Acheron's victim, held by its package and bleedout idle
+				if (!Capture::Refusal(a_target, true).empty()) {
+					return Capture::TryFromDefeatMenu(a_target);  // says why, takes nothing
+				}
+				Wake(a_target);
+				const auto id = a_target->GetFormID();
+				auto       waited = std::make_shared<int>(0);
+				// R8: RunEvery drops this wait once a save is loaded - Acheron's victim of the old game is not taken
+				DOMFW::RunEvery(100ms, [id, waited] {
+					auto* actor = RE::TESForm::LookupByID<RE::Actor>(id);
+					if (!actor || Forms::IsDeadState(actor)) {
+						return false;
+					}
+					if (IsDefeated(actor) && ++*waited < 50) {
+						return true;
+					}
+					if (IsDefeated(actor)) {
+						Notify(std::string(actor->GetDisplayFullName()) + " is still down - try again");
+						logger::info("knockout menu: {:08X} not handed over by Acheron in 5 s - not taken", id);
+					} else {
+						Capture::TryFromDefeatMenu(actor);
+					}
+					return false;
+				});
+				return true;
+			}
+			return Capture::TryFromDefeatMenu(a_target);
 		case Choice::TieUp: {
 			// handed back by its own mod first (as the old framework did); the ropes go on once the NPC is up again
 			const auto woken = Wake(a_target);

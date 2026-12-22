@@ -22,20 +22,27 @@ namespace CoD::ActorAlias
 		bool HasGag(RE::Actor* a_actor) { return Registry::In(a_actor, "DOMHasMouthGag") || Devices::WornMouthGag(a_actor); }
 		bool Leashed(RE::Actor* a_actor) { return Registry::In(a_actor, "DOMIsLeashed") || Devices::WornLeash(a_actor); }
 
-		// A 9581 SendAssaultAlarmForFaction / 9596 TrySendAssaultAlarm.
-		// DoM bug, fixed: SetCrimeFaction stored DOMPlayerEnemyFaction as the "original" crime faction of a captive that
-		// had none (A 9404), and SendAssaultAlarmForFaction returned for that faction (A 9585) - those slaves never raised
-		// an alarm; and the "no witness" test only logged (A 9588). The original crime faction Captivity kept is used,
-		// else the slave's own alarm, and only when someone is there to hear it.
-		void SendAlarm(RE::Actor* a_actor)
+		// DoM's origCrimeFaction (A 9396), kept by Captivity at the capture; nullptr for the DOMPlayerEnemyFaction
+		// placeholder (A 9404) - a captive that had no crime faction, or "clean crime faction" on
+		RE::TESFaction* OrigCrimeFaction(RE::Actor* a_actor)
+		{
+			const auto* person = Registry::Find(a_actor);
+			return person && person->crimeFaction ? RE::TESForm::LookupByID<RE::TESFaction>(person->crimeFaction) : nullptr;
+		}
+
+		// A 9581 SendAssaultAlarmForFaction: the FACTION is alarmed (the guards come), never the slave herself.
+		// DoM bug, fixed: the "no witness" test only logged (A 9588-9590); the alarm now needs someone to hear it.
+		void AlarmFaction(RE::Actor* a_actor, RE::TESFaction* a_faction)
 		{
 			auto* m = MindOf(a_actor);
-			if (!Toggle("AlarmToggleRunaway") || !m || !m->is_player_slave()) {
+			if (!m || !m->is_player_slave()) {  // A 9582
 				return;
 			}
-			const auto* person = Registry::Find(a_actor);
-			auto*       faction = person && person->crimeFaction ? RE::TESForm::LookupByID<RE::TESFaction>(person->crimeFaction) : nullptr;
-			bool        witness = false;
+			if (!a_faction || a_faction == Forms::Get<RE::TESFaction>("DOMPlayerEnemyFaction")) {
+				return;  // A 9585: no alarm for the placeholder
+			}
+			auto* faction = a_faction;
+			bool  witness = false;
 			if (auto* tes = RE::TES::GetSingleton()) {
 				tes->ForEachReferenceInRange(Player(), 3000.0f, [&](RE::TESObjectREFR* a_ref) {
 					auto* other = a_ref ? a_ref->As<RE::Actor>() : nullptr;
@@ -49,15 +56,22 @@ namespace CoD::ActorAlias
 			if (!witness) {
 				return;
 			}
-			if (faction) {
-				// A 9593 CrimeFaction.SendAssaultAlarm: the FACTION is alarmed (the guards come), the slave herself does
-				// not fight. The port called Actor.SendAssaultAlarm on the slave every call for help: that put her into
-				// combat with the player again and again, so a caught runaway only had combat barks (16.12/17.12).
-				Vm::CallNative(faction, "SendAssaultAlarm", Vm::Callback{});
-				logger::info("actor alias: {} raises the alarm for {:08X}", ActorName(a_actor), faction->GetFormID());
-			} else {
-				Pap(a_actor, "SendAssaultAlarm");
+			// A 9593 CrimeFaction.SendAssaultAlarm. The port once called Actor.SendAssaultAlarm on the slave: that put her
+			// into combat with the player again and again, so a caught runaway only had combat barks (16.12/17.12).
+			Vm::CallNative(faction, "SendAssaultAlarm", Vm::Callback{});
+			logger::info("actor alias: {} raises the alarm for {:08X}", ActorName(a_actor), faction->GetFormID());
+		}
+
+		// A 9596 TrySendAssaultAlarm. The capture always sets origCrimeFaction (a faction or the placeholder), so DoM's
+		// branch for an unset one (A 9608-9614: the current crime faction, else akRef.SendAssaultAlarm on the slave) is
+		// never taken - a slave without a remembered crime faction raises no alarm at all (A 9585).
+		void SendAlarm(RE::Actor* a_actor)
+		{
+			auto* m = MindOf(a_actor);
+			if (!Toggle("AlarmToggleRunaway") || !m || !m->is_player_slave() || a_actor->IsPlayerRef()) {  // A 9597-9605
+				return;
 			}
+			AlarmFaction(a_actor, OrigCrimeFaction(a_actor));  // A 9607
 		}
 
 		// A 9438 TurnOnCrimeFaction: she becomes an enemy of the player
@@ -266,23 +280,37 @@ namespace CoD::ActorAlias
 			A("TryCallForHelp", [self](C& c) { if (auto* a = self(c)) { TryCallForHelp(a, c.Arg<bool>(0)); } });
 			A("TryEscape", [self](C& c) { if (auto* a = self(c)) { TryEscape(a); } });
 			A("TrySendAssaultAlarm", [self](C& c) { if (auto* a = self(c)) { SendAlarm(a); } });
-			A("SendAssaultAlarmForFaction", [self](C& c) { if (auto* a = self(c); a && c.Arg<RE::TESFaction*>(0)) { SendAlarm(a); } });
+			A("SendAssaultAlarmForFaction", [self](C& c) { if (auto* a = self(c)) { AlarmFaction(a, c.Arg<RE::TESFaction*>(0)); } });  // A 9581
 			A("TurnOnCrimeFaction", [self](C& c) { if (auto* a = self(c)) { TurnOnCrime(a); } });
 			A("TurnOffCrimeFaction", [self](C& c) { if (auto* a = self(c)) { TurnOffCrime(a); } });
-			// A 9398 / 9414 / 9427: Captivity took the crime faction at the capture (person.crimeFaction)
+			// A 9398 SetCrimeFaction: done by Captivity at the capture (person.crimeFaction = origCrimeFaction)
 			A("SetCrimeFaction", [](C&) {});
-			A("CleanCrimeFaction", [self](C& c) {
-				if (auto* a = self(c)) {
-					const auto* person = Registry::Find(a);
-					if (auto* faction = person && person->crimeFaction ? RE::TESForm::LookupByID<RE::TESFaction>(person->crimeFaction) : nullptr) {
-						Forms::RemoveFaction(a, faction);
-					}
-					Registry::Remove(a, "DOMNoCleanCrimeFaction");
+			A("CleanCrimeFaction", [self](C& c) {  // A 9414 (DOMSlaveCleanCrimeFaction)
+				auto* a = self(c);
+				if (!a) {
+					return;
 				}
+				if (auto* faction = OrigCrimeFaction(a)) {  // A 9418-9420
+					Forms::RemoveFaction(a, faction);
+				}
+				if (auto* person = Registry::Find(a)) {  // A 9421: origCrimeFaction = the placeholder
+					person->crimeFaction = 0;
+				}
+				Registry::Remove(a, "DOMNoCleanCrimeFaction");  // A 9422
+				if (auto* ally = Forms::Get<RE::TESFaction>("DunPlayerAllyFaction"); ally && !Forms::InFaction(a, ally)) {
+					Forms::SetFaction(a, ally, 0);  // A 9423
+				}
+				RE::TESFaction* none = nullptr;
+				Pap(a, "SetCrimeFaction", std::move(none));  // A 9424
+				logger::info("actor alias: {} {:08X} crime faction cleaned", ActorName(a), a->GetFormID());
 			});
-			A("GetCrimeFaction", [](C& c) {
-				const auto* person = Registry::Find(c.SelfActor());
-				c.Return(person && person->crimeFaction ? RE::TESForm::LookupByID<RE::TESFaction>(person->crimeFaction) : nullptr);
+			A("GetCrimeFaction", [](C& c) {  // A 9427
+				auto* a = c.SelfActor();
+				if (a && a->IsPlayerRef()) {  // A 9428-9430
+					c.Return(a->GetCrimeFaction());
+					return;
+				}
+				c.Return(a ? OrigCrimeFaction(a) : nullptr);  // A 9432-9435: None for the placeholder
 			});
 			A("IsBreakingTieup", [self](C& c) { auto* a = self(c); c.Return(a && IsBreakingTieup(a)); });
 			A("IsBreakingRestraint", [self](C& c) { auto* a = self(c); c.Return(a && IsBreakingRestraint(a, Registry::Rank(a, "DOMActionTied") == 1)); });
@@ -389,11 +417,24 @@ namespace CoD::ActorAlias
 		if (const auto* s = Find(a_actor)) {  // A 3845-3852: her rivals stop fighting her too
 			for (const RE::FormID id : { s->myRival, s->meRival }) {
 				if (auto* rival = ActorOf(id); rival && rival->IsHostileToActor(a_actor)) {
-					rival->StopAlarmOnActor();
+					Forms::StopCombatAlarm(rival);
 				}
 			}
 		}
 		logger::info("actor alias: {} {:08X} subdued by a hit", ActorName(a_actor), a_actor->GetFormID());
+		// A 3854 CalmActorFast: in DoM it runs several frames after the hit (every Papyrus call on the actor waits for a
+		// frame), so it lands after the engine's own reaction to the hit. Here everything above runs in the hit's frame,
+		// before that reaction: she stayed hostile, every later hit "subdued" her again instead of punishing the escape,
+		// and she ran away again 15 s later until she escaped (owner 19.12, Acheron captive, 7 hits). The calm is repeated
+		// a second later, as DoM's timing gives it.
+		Later(a_actor, 1.0f, [](RE::Actor* a) {
+			auto* player = RE::PlayerCharacter::GetSingleton();
+			if (!player || !IsCaptive(a) || IsRunningAway(a) || Registry::In(a, "DOMPlayerEnemyFaction") || !a->IsHostileToActor(player)) {
+				return;
+			}
+			Calm(a);
+			logger::info("actor alias: {} {:08X} still hostile 1 s after the hit - calmed again (CalmActorFast)", ActorName(a), a->GetFormID());
+		});
 	}
 
 		// A 9455 TurnOffCrimeFaction
@@ -403,14 +444,18 @@ namespace CoD::ActorAlias
 			return;
 		}
 		auto* m = MindOf(a_actor);
-		Registry::Remove(a_actor, "DOMPlayerEnemyFaction");
-		Calm(a_actor);
-		// the charge at the player (TryCallForHelp) set aggression 1; a captive is held at 0 (Captivity, capture)
+		Registry::Remove(a_actor, "DOMPlayerEnemyFaction");  // A 9460
+		RE::TESFaction* none = nullptr;
+		Pap(a_actor, "SetCrimeFaction", std::move(none));  // A 9464: other quests may have set one again
+		Calm(a_actor);                                      // A 9465 StopCombatAlarm
+		// Deviation: DoM does not touch aggression here. The charge at the player (TryCallForHelp) set it to 1, so it goes
+		// back to the captive's fighter value: 1 for a slave ordered to fight (RegisterCombatEvents ->
+		// UpdateCombatActorValues, M 16084), else 0 (SetPersonality M 1079 / UnregisterCombatEvents M 16075).
 		if (auto* av = a_actor->AsActorValueOwner(); av && Registry::IsCaptive(a_actor)) {
-			av->SetActorValue(RE::ActorValue::kAggression, 0.0f);
+			av->SetActorValue(RE::ActorValue::kAggression, m && m->should_fight_for_player() ? 1.0f : 0.0f);
 		}
-		a_actor->formFlags |= RE::TESObjectREFR::RecordFlags::kIgnoreFriendlyHits;
-		Pap(a_actor, "SetNotShowOnStealthMeter", true);
+		a_actor->formFlags |= RE::TESObjectREFR::RecordFlags::kIgnoreFriendlyHits;  // A 9467
+		Pap(a_actor, "SetNotShowOnStealthMeter", true);                               // A 9469
 		if (auto* ally = Forms::Get<RE::TESFaction>("DunPlayerAllyFaction"); ally && !Forms::InFaction(a_actor, ally)) {
 			Forms::SetFaction(a_actor, ally, 0);
 		}
@@ -419,6 +464,8 @@ namespace CoD::ActorAlias
 				Forms::SetFaction(a_actor, prisoner, 0);
 			}
 		}
+		// A 9466 SetPlayerTeammate(should_fight_for_player), through SetCombatStatus (A 18441), which also keeps a
+		// fighter out of the player's team while her state cannot fight
 		CombatStatus(a_actor, Registry::Find(a_actor) ? Registry::Find(a_actor)->behaviour : B::None);
 	}
 
@@ -646,7 +693,8 @@ namespace CoD::ActorAlias
 		}
 		auto* trainer = Trainer(a_actor);
 		if (!Together(a_actor, owner, 15000.0f) && (!trainer || !Together(trainer, owner, 5000.0f))) {
-			Clothes::EquipNow(a_actor, true, "proceeds to put her clothes on");
+			// A 19540 SendOrderEquipInventoryForced (port gap, fixed 19.12: the pass of the orders kept a naked slave naked)
+			Clothes::EquipForced(a_actor, "proceeds to put " + m->actorPossessive + " clothes on", true);
 			TryCallForHelp(a_actor, true);
 			TryEscape(a_actor);
 			return;
@@ -670,7 +718,7 @@ namespace CoD::ActorAlias
 		} else if (HasGag(a_actor) && handsFree) {
 			Devices::TakeGag(a_actor, nullptr);
 		} else if (Registry::In(a_actor, "DOMIsNaked") && handsFree) {
-			Clothes::EquipNow(a_actor, true, "stops running to put her clothes on");
+			Clothes::EquipForced(a_actor, "stops running to put " + m->actorPossessive + " clothes on", true);  // A 19564
 		}
 	}
 

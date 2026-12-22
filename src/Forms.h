@@ -54,4 +54,10 @@ namespace CoD::Forms
 	void               SetFaction(RE::Actor* a_actor, RE::TESFaction* a_faction, int a_rank);  // add or set rank
 	void               RemoveFaction(RE::Actor* a_actor, RE::TESFaction* a_faction);
 	bool               IsDeadState(RE::Actor* a_actor);
+
+	// Papyrus Actor.StopCombatAlarm: out of combat AND the alarm (the anger at the player an assault leaves) cleared.
+	// CommonLib's Actor::StopAlarmOnActor() clears no alarm (it only ends the interrupt package and the head-track), and
+	// Actor::StopCombat() keeps it: a captive taken through Acheron fought the player again the moment Acheron let her
+	// go (18.12). Main thread.
+	void StopCombatAlarm(RE::Actor* a_actor);
 }

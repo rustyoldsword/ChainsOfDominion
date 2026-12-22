@@ -16,6 +16,7 @@ the wrists take up the spine's lean.
 Usage: python -I tools/male_modesty.py <folder with the vanilla clips of animations\\male\\> [--out <folder>]
   (the vanilla clips are kept in work\\DiaryOfMineNG\\vanilla_male_anims, from Skyrim - Animations.bsa)
   --out: build into another folder instead of the mod, for tools/modesty_check.py before deploying
+  --config-only (alone): rewrite only config.json (conditions / priority), the clips stay as they are
 Check every build on the body mesh before it goes to the game: tools/modesty_check.py (renders + numbers).
 Rerunnable: rewrites a clip only when its bytes change; removes clips of ours that are no longer built.
 """
@@ -35,7 +36,7 @@ MODS = os.path.join(os.path.dirname(WORK), "mods")
 sys.path.insert(0, os.path.join(WORK, "CameraSwayFix", "tools"))
 from splinehkx import Clip, decode_quat, ROT_SIZE  # noqa: E402
 sys.path.insert(0, HERE)
-from port_modesty import WHO, worn, cond, BODY, BOTTOM_PRIMARY, BOTTOM_SECONDARY, write_json  # noqa: E402
+from port_modesty import WHO, worn, cond, BODY, BOTTOM_PRIMARY, BOTTOM_SECONDARY, PRIORITY_MALE, write_json  # noqa: E402
 import hkx_pose as hp  # noqa: E402
 
 HKXC = os.path.join(WORK, "tools", "serde-hkx", "hkxc.exe")
@@ -103,7 +104,7 @@ FEET = ("NPC L Foot [Lft ]", "NPC R Foot [Rft ]")
 AIR_FROM, AIR_FULL = 4.0, 12.0  # vanilla foot height (units) where the thigh cut starts / is full
 TOES = {"NPC L Foot [Lft ]": "NPC L Toe0 [LToe]", "NPC R Foot [Rft ]": "NPC R Toe0 [RToe]"}
 KNEE_MAX = 60.0  # the most extra knee bend knee_fold may add
-PRIORITY = 2123100981  # between the women's naked (..82) and topless (..80): no overlap, they are IsFemale
+PRIORITY = PRIORITY_MALE  # between the women's naked and topless (port_modesty.py): no overlap, they are IsFemale
 CONFIG = {
     "name": "Naked male slave covers himself",
     "description": "Vanilla male locomotion and idles with the upper body in Diary of Mine's male cover pose "
@@ -666,6 +667,10 @@ def verify(path, names, upper, vanilla, expect):
 def main():
     args = [a for a in sys.argv[1:]]
     dst = DST
+    if args == ["--config-only"]:  # conditions / priority changed, the clips did not
+        cfg = write_json(os.path.join(dst, "config.json"), CONFIG)
+        print(f"naked_male: config {'written' if cfg else 'unchanged'} -> {dst}")
+        return
     if "--out" in args:  # build somewhere else (an offline check before the mod folder)
         dst = args[args.index("--out") + 1]
         del args[args.index("--out"):args.index("--out") + 2]

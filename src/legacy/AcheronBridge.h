@@ -30,4 +30,8 @@ namespace DOMFW::Acheron
 	void Revert();
 	// the choice the player made in Acheron's Hunter's Pride menu (from the script event OnHunterPrideSelect)
 	void Select(std::int32_t a_option, RE::Actor* a_target);
+	// a slave was just committed (main thread): still pacified by Acheron (taken through the menu, or pacified by another
+	// mod and taken with the key), it is released at once and calmed - pacified for good it could neither talk while
+	// hostile (AcheronInteraction filters the activation) nor ever fight for the player (Acheron's combat hook)
+	void OnCaptured(RE::Actor* a_actor);
 }

@@ -25,4 +25,12 @@ namespace CoD::CoreFamily
 	// DOM_Generator.IsWillingToHaveSexWith (G 8076): will a_target join a scene with the captive a_slave - 0 no, 1 yes,
 	// 2 yes and rough; the notification says why
 	int WillingToHaveSex(RE::Actor* a_target, RE::Actor* a_slave);
+	// the faction steps of DOM_Actor.CleanFactions (A 9483-9488, the "reclean" dialogue): crime faction None, the
+	// SaveFactions.json ranks saved, DOM_Core.CleanFactions, every game faction stripped, the saved ranks restored
+	void RecleanFactions(RE::Actor* a_actor);
+	// DOM_Core.CheckGender (C 9136): DOMActorGender from the actor if not known, DOM_Sexlab TreatAsMale / TreatAsFemale
+	void CheckGender(RE::Actor* a_actor);
+	// DOM_Core.CloneOrNot (C 8846) on the kept NPC (no copy is made): CleanFactions, the clean-crime-faction option,
+	// the remove / set essential options
+	void CloneOrNot(RE::Actor* a_actor);
 }

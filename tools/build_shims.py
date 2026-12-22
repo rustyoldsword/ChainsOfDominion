@@ -42,11 +42,14 @@ if HERE not in sys.path:
 import gen_shims as G  # noqa: E402
 
 ROOT = G.ROOT
+# the .pex of the mod; its .psc are read from <upstream>\Source, or from the backup copy (gen_shims.source_dir_for)
 DEFAULT_UPSTREAM = os.path.join(ROOT, "mods", "PAH Diary Of Mine", "Scripts")
 DEFAULT_SHIMS = os.path.join(HERE, "..", "shims")
 DEFAULT_COMPILER = os.path.join(ROOT, "basegame", "Papyrus Compiler", "PapyrusCompiler.exe")
 _PU = os.path.join(ROOT, "mods", "PapyrusUtil SE - Modders Scripting Utility Functions")
-DEFAULT_PASSTHROUGH_IMPORTS = [os.path.join(_PU, "Scripts", "Source"), os.path.join(_PU, "Source", "Scripts")]
+_PU_BACKUP = os.path.join(G.BACKUP_PSC_ROOT, "PapyrusUtil SE - Modders Scripting Utility Functions")  # sources moved 17.12
+DEFAULT_PASSTHROUGH_IMPORTS = [os.path.join(_PU, "Scripts", "Source"), os.path.join(_PU, "Source", "Scripts"),
+                               os.path.join(_PU_BACKUP, "Scripts", "Source"), os.path.join(_PU_BACKUP, "Source", "Scripts")]
 DEFAULT_SCRUBBER =os.path.join(ROOT, "work", "SLS_Repack", "tools", "pex_scrub.py")
 NEUTRAL_NAME = b"ChainsOfDominion"     # written into the pex header instead of user and machine
 

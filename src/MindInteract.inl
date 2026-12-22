@@ -68,6 +68,8 @@ bool        StartPraising(RE::Actor* akAbuser, std::string the_reason, std::stri
 bool        StartPunishing(RE::Actor* akAbuser, std::string the_reason, std::string type); // 21008
 bool        StartPunishingByIndex(RE::Actor* akAbuser, int ireason, std::string type);     // 21026
 void        EndPunishing(RE::Actor* akAbuser, std::string type);                           // 21116
+// a "rape" / "sex" punishment whose scene never started: EndPunishing's resets without its training (MindInteract.cpp)
+void        CancelPunishing(RE::Actor* akAbuser);
 bool        StartUndressing(RE::Actor* akAbuser) { return StartUndressingImpl(akAbuser); }  // 19995 (the mind's answer; Clothes strips)
 bool        StartUndressingForced(RE::Actor* akAbuser)                                      // 19968
 {

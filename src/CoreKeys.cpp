@@ -5,6 +5,7 @@
 #include "Animator.h"
 #include "Captivity.h"
 #include "Clothes.h"
+#include "CoreLib.h"
 #include "Devices.h"
 #include "Diary.h"
 #include "Forms.h"
@@ -21,6 +22,7 @@
 #include "Util.h"
 #include "Vm.h"
 #include "legacy/Prey.h"
+#include "legacy/Pump.h"
 
 #include <nlohmann/json.hpp>
 
@@ -131,14 +133,8 @@ namespace CoD::CoreKeys
 			return a->GetPosition().GetDistance(b->GetPosition()) < a_distance;
 		}
 
-		// a delayed main-thread step: one background sleep, then one task (never re-queued from inside a task)
-		void After(std::chrono::milliseconds a_delay, std::function<void()> a_fn)
-		{
-			std::thread([a_delay, fn = std::move(a_fn)]() mutable {
-				std::this_thread::sleep_for(a_delay);
-				SKSE::GetTaskInterface()->AddTask(std::move(fn));
-			}).detach();
-		}
+		// a delayed main-thread step: the shared one (legacy\Pump.h), which drops it after a load (R8)
+		void After(std::chrono::milliseconds a_delay, std::function<void()> a_fn) { DOMFW::After(a_delay, std::move(a_fn)); }
 
 		// ---------------------------------------------------------------------------------- queued Papyrus calls
 		class Args final : public RE::BSScript::IFunctionArguments
@@ -238,7 +234,7 @@ namespace CoD::CoreKeys
 
 		void Notification(RE::Actor* a_actor, const std::string& a_msg)  // DOMCore.SendNotification(name, msg)
 		{
-			Core("SendNotification", { VS(Name(a_actor)), VS(a_msg) });
+			Core("SendNotification", { VS(Name(a_actor)), VS(a_msg), VB(false), VB(false) });  // C 7174: all 4 (no defaults from native)
 		}
 
 		// --- the DOM_Actor alias of a captive (DOM02 slot) or of a slaver (DOM01 slot): DOMCore.GetActor -------------
@@ -781,8 +777,13 @@ namespace CoD::CoreKeys
 			Util::CalmActorFast(a);
 			Util::CalmActorFast(Player());
 			if (auto* hug = Forms::PropAs<RE::TESIdleForm>("DOM_Core", "pa_HugA"); hug && Animations::Allowed(a, "pa_HugA") && Animations::Allowed(Player(), "pa_HugA")) {
-				RE::Actor* player = Player();
-				Vm::CallNative(a, "PlayIdleWithTarget", Vm::Callback{}, hug, static_cast<RE::TESObjectREFR*>(player));
+				const auto slave = a->GetHandle();
+				Util::AfterSheathe(Player(), "pa_HugA", [slave, hug] {  // the player's weapon away first (18.12)
+					if (auto s = slave.get()) {
+						RE::Actor* player = Player();
+						Vm::CallNative(s.get(), "PlayIdleWithTarget", Vm::Callback{}, hug, static_cast<RE::TESObjectREFR*>(player));
+					}
+				});
 			}
 			Interact("TrainNb", { V(a), V(Forms::PropAs<RE::TESFaction>("DOM_Core", "DOMNbComfort")) });
 			logger::info("keys: {} {:08X} hugs the player", name, a->GetFormID());
@@ -1008,6 +1009,17 @@ namespace CoD::CoreKeys
 			return true;
 		}
 
+		// K 10343-10347: the witness found yells for help - the assault alarm from the witness (K 10363), DoM's line
+		bool WitnessYells(RE::Actor* a_witness, RE::Actor* a_victim)
+		{
+			if (!a_witness || !a_victim || !ActorAlarm(a_witness)) {
+				return false;
+			}
+			Hud(Name(a_witness) + " saw you assaulting " + Name(a_victim) + " and yells for help!");
+			logger::info("keys: {} {:08X} witnessed the assault on {:08X}", Name(a_witness), a_witness->GetFormID(), a_victim->GetFormID());
+			return true;
+		}
+
 		// K 10268 isRescuedByWitness: a lover who was submitted before is not rescued; else the witness search of the
 		// predator's eye (the victim's crime faction and family who see the player) raises the alarm
 		bool RescuedByWitness(RE::Actor* a_victim, bool a_check)
@@ -1021,13 +1033,7 @@ namespace CoD::CoreKeys
 			if (!a_check) {
 				return false;
 			}
-			auto* witness = DOMFW::Prey::Witness(a_victim);
-			if (witness && ActorAlarm(witness)) {
-				Hud(Name(witness) + " saw you assaulting " + Name(a_victim) + " and yells for help!");
-				logger::info("keys: {} {:08X} witnessed the assault on {:08X}", Name(witness), witness->GetFormID(), a_victim->GetFormID());
-				return true;
-			}
-			return false;
+			return WitnessYells(DOMFW::Prey::Witness(a_victim), a_victim);
 		}
 
 		bool Overwhelmed(RE::Actor* a)  // K 10385 isOverwhelmed
@@ -1112,7 +1118,8 @@ namespace CoD::CoreKeys
 					if (camera && camera->IsInFirstPerson()) {
 						camera->ForceThirdPerson();
 					}
-					a->NotifyAnimationGraph(RE::BSFixedString(a_anim));
+					// CalmActorFast only queues the sheathe; DoM waited 1 s after it (18.12)
+					Util::AfterSheathe(a, a_anim.c_str(), [anim = a_anim] { Player()->NotifyAnimationGraph(RE::BSFixedString(anim)); });
 				}
 				return;
 			}
@@ -1167,7 +1174,7 @@ namespace CoD::CoreKeys
 			}
 			Vm::CallNative(a, "SetUnconscious", Vm::Callback{}, true);
 			a->StopCombat();
-			a->StopAlarmOnActor();
+			Forms::StopCombatAlarm(a);
 			const auto* state = a->AsActorState();
 			if (state && (state->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal)) {
 				Util::StandUpActorFast(a);
@@ -2304,7 +2311,7 @@ namespace CoD::CoreKeys
 						Interact("Interact_Praise", { V(x), VNone(), V(Player()), VNone(), VS(a_reason), VS(a_type) });
 					}
 				};
-				if (In(t, "DOMAnimatingFaction") || Sex::IsAnimating(t)) {
+				if (ActorAlias::SceneBusy(t)) {  // K 3937: DOMAnimatingFaction or a SexLab / OStim scene
 					run("tell");
 				} else if (!Toggle("WheelUsesDefaultPraiseType")) {
 					TypeMenu(false, slot, [run](int i) {
@@ -2812,7 +2819,9 @@ namespace CoD::CoreKeys
 				if (idx >= 0 && idx <= 2) {
 					const std::string tag = WithKinks(tags[idx]);
 					ExtraTags("");  // used: the next wheel starts without them
-					Interact("Interact_Sex", { V(t), VO(ActorScript(t)), V(Player()), VNone(), VS(tag), VB(false) });
+					// K 5408-5412 (reason = "" is Papyrus's default; a call from native code must pass all 7 arguments, the VM
+					// fills no defaults - with 6 the call failed and no scene started, owner 19.12)
+					Interact("Interact_Sex", { V(t), VO(ActorScript(t)), V(Player()), VNone(), VS(tag), VB(false), VS("") });
 				} else if (idx == 3) {
 					KinkyMenu(t, false);
 				} else if (idx >= 4 && HasAlias(t)) {  // DoM bug, fixed: 4..7 called slot functions on a None alias (K 5420)
@@ -2907,8 +2916,8 @@ namespace CoD::CoreKeys
 					}
 					const bool full = a_accept >= 2;
 					switch (a_choice) {
-					case 0: Interact("Interact_Sex", { V(x1), VO(ActorScript(x1)), V(n2), VNone(), VS(full ? "" : "Missionary"), VB(true) }); break;
-					case 1: Interact("Interact_Sex", { V(x1), VO(ActorScript(x1)), V(n2), VNone(), VS(""), VB(full) }); break;
+					case 0: Interact("Interact_Sex", { V(x1), VO(ActorScript(x1)), V(n2), VNone(), VS(full ? "" : "Missionary"), VB(true), VS("") }); break;
+					case 1: Interact("Interact_Sex", { V(x1), VO(ActorScript(x1)), V(n2), VNone(), VS(""), VB(full), VS("") }); break;
 					case 2: ActorCall(x1, "StartSexWith3ANP", { V(n2), VS(""), VB(full) }); break;
 					case 3: SexWithSelected(x1, "StartSexWith3AAN", { a_s2 }, { V(n2), VS(""), VB(full) }); break;
 					case 4: SexWithSelected(x1, "StartSexWith4AANP", { a_s2 }, { V(n2), VS(""), VB(full) }); break;
@@ -3085,7 +3094,7 @@ namespace CoD::CoreKeys
 			SlaveSelect(a, a, [id](int i) {
 				auto* t = ActorById(id);
 				if (auto* s = SelectedAt(i); t && s) {
-					Keys("DOMDoFollowTarget", { V(t), V(s) });
+					ActorCall(t, "EnterFollowTarget", { V(s) });  // K 7668 sl_alias.EnterFollowTarget(aSlave.akRef)
 				}
 			});
 		}
@@ -3633,7 +3642,9 @@ namespace CoD::CoreKeys
 				// DoM bug, fixed: a leash to the wall or the floor also sent EnterFollowTarget(None) (K 5002), which undid
 				// the wait AttachLeash had just ordered
 				if (a_holder) {
-					Keys("DOMDoFollowTarget", { V(a), V(a_holder) });
+					// the follow order itself (K 7668 EnterFollowTarget): DOMDoFollowTarget takes one argument and opens the
+					// slave selection menu - called with two from here it failed (Papyrus "Expected 1, got 2", COD-LEASH-ARGS-1)
+					ActorCall(a, "EnterFollowTarget", { V(a_holder) });
 				}
 			}
 		}
@@ -3732,7 +3743,7 @@ namespace CoD::CoreKeys
 							Vm::CallStatic("LeashFramework", "DisconnectLeash", Vm::Callback{}, h, x);
 							Registry::Remove(x, "DOMIsLeashed");
 							if (h && !x->IsPlayerRef() && HasAlias(x)) {
-								Keys("DOMDoFollowTarget", { V(x), V(h) });
+								ActorCall(x, "EnterFollowTarget", { V(h) });  // K 7668 (see AttachLeash)
 							}
 						});
 					}),
@@ -3833,6 +3844,9 @@ namespace CoD::CoreKeys
 			Set(w, 2, "Guard ");
 			if (HasFramework()) {
 				Set(w, 3, "Sex ");
+			}
+			if (CoreLib::HasHsh()) {  // K 7398-7402: travel mode 4, escort the trainees into the HSH camp (A 21516)
+				Set(w, 4, "Escort ");
 			}
 			(void)a;
 			Show("DOMSlaveTravelMessage", w, std::move(a_then));
@@ -4057,7 +4071,12 @@ namespace CoD::CoreKeys
 					DebugHud("Take out of bag " + Name(victim));
 					bool tieup = a_tieup || Rank(victim, "DOMActionTied") > 0;
 					if (a_animAbuser && (!abuser->IsPlayerRef() || Toggle("DoAnimPlayerTieup")) && Animations::Allowed(abuser, "DOMTyingUpAnim")) {
-						abuser->NotifyAnimationGraph("DOMTyingUpAnim");
+						const auto who = abuser->GetHandle();
+						Util::AfterSheathe(abuser, "DOMTyingUpAnim", [who] {  // the weapon away first (18.12)
+							if (auto a = who.get()) {
+								a->NotifyAnimationGraph("DOMTyingUpAnim");
+							}
+						});
 					}
 					SackCall(sack, "SetVictim", { VNone() });
 					sack->SetDisplayName("Empty sack", true);
@@ -4714,6 +4733,9 @@ namespace CoD::CoreKeys
 	}
 
 	// ==================================================================================== public (panel routes)
+	void AnimKnockout(RE::Actor* a) { Knockout(a); }
+	bool WitnessAlarm(RE::Actor* a_witness, RE::Actor* a_victim) { return WitnessYells(a_witness, a_victim); }
+	bool WitnessRescue(RE::Actor* a_victim, bool a_check) { return RescuedByWitness(a_victim, a_check); }
 	void MenuKiss(RE::Actor* a) { KissMenu(a); }
 	void MenuInspect(RE::Actor* a) { InspectMenu(a); }
 	void MenuAttention(RE::Actor* a) { AttentionMenu(a); }

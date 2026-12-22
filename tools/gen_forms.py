@@ -12,6 +12,7 @@ varying  : script -> properties whose value differs between the records the scri
 """
 import json
 import os
+import re
 import sys
 
 
@@ -96,6 +97,36 @@ def main():
             f = c.get("p1_form")
             if f and f.get("sig") == "FACT" and f.get("edid"):
                 projected.add(f["edid"])
+    # read by our own Open Animation Replacer conditions (tools/port_modesty.py: a slave whose arms a device binds
+    # does not cover herself); the other factions those conditions read are already in the set above
+    projected.add("DOMHasArmsDevice")
+    # ...and every DiaryOfMine.esm faction any OAR config under mods\ reads (DoM's own sets - Walk On Four, Bound Hands -,
+    # the DD to OAR user.json overrides, ours): OAR tests the actor's real factions. The 0.1.0 port counted only the
+    # plugin's conditions, so DoM's crawl never played - DOMIsWalkingOnFour stayed in the registry (owner 19.12)
+    dom_factions = {int(key.split("|")[1], 16): v.get("edid") for key, v in all_forms.items()
+                    if key.startswith("DiaryOfMine.esm|") and "|override:" not in key and v.get("sig") == "FACT" and v.get("edid")}
+    mods_dir = os.path.normpath(os.path.join(project, "..", "..", "mods"))
+    oar_ref = re.compile(r'"pluginName"\s*:\s*"DiaryOfMine\.esm"\s*,\s*"formID"\s*:\s*"([0-9A-Fa-f]+)"|'
+                         r'"formID"\s*:\s*"([0-9A-Fa-f]+)"\s*,\s*"pluginName"\s*:\s*"DiaryOfMine\.esm"', re.I)
+    oar_added = set()
+    for root, _dirs, files in os.walk(mods_dir):
+        if "openanimationreplacer" not in root.lower():
+            continue
+        for name in files:
+            if name.lower() not in ("config.json", "user.json"):
+                continue
+            try:
+                with open(os.path.join(root, name), encoding="utf-8-sig") as fh:
+                    text = fh.read()
+            except OSError:
+                continue
+            for m in oar_ref.finditer(text):
+                edid = dom_factions.get(int(m.group(1) or m.group(2), 16))
+                if edid and edid not in projected:
+                    oar_added.add(edid)
+    projected |= oar_added
+    if oar_added:
+        print("factions read by OAR configs, mirrored too:", ", ".join(sorted(oar_added)))
 
     # where a script lives when it sits on exactly one quest (the object native code dispatches Papyrus calls to)
     homes = {}
